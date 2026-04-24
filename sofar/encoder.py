@@ -1,0 +1,262 @@
+# CONFIDENTIAL - PATENT PENDING
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
+# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
+"""
+Frequency-Layered Encoder
+=========================
+
+Encodes input embeddings simultaneously at three semantic "frequencies":
+
+- ``LOW``:  a single compressed global-intent vector for the full context.
+- ``MID``:  paragraph-level coherence embeddings from a sliding window.
+- ``HIGH``: standard token-level precision embeddings.
+
+The three bands are merged into a single fused embedding by a learned gating
+mechanism (:func:`fuse_bands`, a strategic research decision left to the user).
+
+Inspired by how baleen whales carry meaning across multiple simultaneous
+frequency bands in the ocean's SOFAR channel: low-frequency calls carry
+long-distance intent, mid-frequency carries social coherence, high-frequency
+carries precise identification.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+
+# ---------------------------------------------------------------------------
+# Band encoders
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FrequencyBands:
+    """Container for the three encoded bands.
+
+    All tensors are shaped ``(batch, seq_len, d_model)`` so they can be fused
+    pointwise. The LOW band is broadcast along the sequence axis so every
+    token sees the same global intent vector.
+    """
+
+    low: torch.Tensor
+    mid: torch.Tensor
+    high: torch.Tensor
+
+
+class LowBandEncoder(nn.Module):
+    """Compress the full context into one global-intent vector per batch.
+
+    Uses attention-weighted pooling followed by a linear projection, then
+    broadcasts along the sequence dimension.
+    """
+
+    def __init__(self, d_model: int):
+        super().__init__()
+        self.d_model = d_model
+        self.attention_score = nn.Linear(d_model, 1, bias=False)
+        self.projection = nn.Linear(d_model, d_model)
+
+    def forward(
+        self, hidden: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Return ``(B, T, d_model)`` global-intent tensor.
+
+        Args:
+            hidden: ``(B, T, d_model)`` token embeddings.
+            mask:   Optional ``(B, T)`` attention mask (1 = keep, 0 = pad).
+        """
+        batch, seq_len, _ = hidden.shape
+        logits = self.attention_score(hidden).squeeze(-1)  # (B, T)
+        if mask is not None:
+            logits = logits.masked_fill(mask == 0, float("-inf"))
+        weights = F.softmax(logits, dim=-1).unsqueeze(-1)  # (B, T, 1)
+        pooled = (hidden * weights).sum(dim=1, keepdim=True)  # (B, 1, d)
+        intent = self.projection(pooled)  # (B, 1, d)
+        return intent.expand(batch, seq_len, self.d_model)
+
+
+class MidBandEncoder(nn.Module):
+    """Sliding-window paragraph-level coherence encoder.
+
+    For each token, averages embeddings inside a window of ``window_size``
+    tokens centred on that position, then applies a small projection. This
+    captures paragraph-scale coherence without the cost of full attention.
+    """
+
+    def __init__(self, d_model: int, window_size: int = 128):
+        super().__init__()
+        if window_size <= 0:
+            raise ValueError("window_size must be positive")
+        self.d_model = d_model
+        self.window_size = window_size
+        self.projection = nn.Linear(d_model, d_model)
+
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        """Return ``(B, T, d_model)`` windowed coherence embeddings."""
+        # 1D average pool along the sequence axis with reflect padding
+        # to avoid collapsing edge tokens.
+        x = hidden.transpose(1, 2)  # (B, d, T)
+        half = self.window_size // 2
+        x = F.pad(x, (half, self.window_size - half - 1), mode="replicate")
+        x = F.avg_pool1d(
+            x, kernel_size=self.window_size, stride=1, padding=0
+        )
+        x = x.transpose(1, 2)  # (B, T, d)
+        return self.projection(x)
+
+
+class HighBandEncoder(nn.Module):
+    """Token-level precision band: a thin residual projection on the input."""
+
+    def __init__(self, d_model: int):
+        super().__init__()
+        self.d_model = d_model
+        self.projection = nn.Linear(d_model, d_model)
+
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        return hidden + self.projection(hidden)
+
+
+# ---------------------------------------------------------------------------
+# Fusion
+# ---------------------------------------------------------------------------
+
+
+def fuse_bands(
+    low: torch.Tensor,
+    mid: torch.Tensor,
+    high: torch.Tensor,
+    gate_params: "BandGate | None" = None,
+) -> torch.Tensor:
+    """Merge the three frequency bands into a single fused embedding.
+
+    .. warning::
+        **STRATEGIC-TODO (research decision):** The default implementation is
+        a plain equal-weighted sum. The fusion gate is one of SOFAR's three
+        novel mechanisms; you should replace this with a principled gating
+        rule. See the research note below for tradeoffs.
+
+    Args:
+        low:  ``(B, T, d_model)`` LOW-band (global-intent) embedding.
+        mid:  ``(B, T, d_model)`` MID-band (paragraph-coherence) embedding.
+        high: ``(B, T, d_model)`` HIGH-band (token-precision) embedding.
+        gate_params: Optional :class:`BandGate` module holding learned
+            gating parameters. If None, a simple equal-weighted sum is used.
+
+    Returns:
+        ``(B, T, d_model)`` fused embedding.
+
+    Research note - tradeoffs to consider:
+
+    - **Learned per-token gate** (small MLP on ``high`` -> softmax(3)):
+      lets the model decide which band to trust at each token. Best quality,
+      most parameters (~3 * d_model^2).
+    - **Fixed softmax over global weights**: 3 scalar learned parameters;
+      cheapest but the weights don't adapt to context.
+    - **Attention-style fusion** (query from HIGH, keys from LOW/MID/HIGH):
+      each token attends across its three band-views. Most expressive,
+      costs one extra small attention op.
+    - **Positional schedule** (early tokens weight LOW more, late tokens
+      weight HIGH more): closed-form, no learned params - useful baseline.
+    - **Entropy-adaptive** (high attention entropy -> weight LOW more,
+      acting like a fog signal): novel and matches the oceanic metaphor.
+
+    Whichever formulation you pick, the output must stay shape-preserving so
+    it plugs into the host model unmodified.
+    """
+    if gate_params is not None:
+        return gate_params(low, mid, high)
+    # ----- default placeholder: equal-weight mean -----
+    return (low + mid + high) / 3.0
+
+
+class BandGate(nn.Module):
+    """Learnable per-token gate over the three frequency bands.
+
+    Reference implementation the user can plug into :func:`fuse_bands` via the
+    ``gate_params`` argument. Kept separate from the default so the strategic
+    TODO remains visible.
+
+    The forward pass produces a ``(B, T, 3)`` softmax and returns the
+    weighted combination.
+    """
+
+    def __init__(self, d_model: int):
+        super().__init__()
+        self.d_model = d_model
+        self.gate = nn.Linear(d_model, 3)
+
+    def forward(
+        self, low: torch.Tensor, mid: torch.Tensor, high: torch.Tensor
+    ) -> torch.Tensor:
+        weights = F.softmax(self.gate(high), dim=-1).unsqueeze(-1)
+        stacked = torch.stack([low, mid, high], dim=-2)  # (B, T, 3, d)
+        return (weights * stacked).sum(dim=-2)
+
+
+# ---------------------------------------------------------------------------
+# Public module
+# ---------------------------------------------------------------------------
+
+
+class FrequencyLayeredEncoder(nn.Module):
+    """Encode hidden states at LOW, MID, HIGH bands and fuse them.
+
+    Pluggable as the first layer (or a pre-processing hook) of any HuggingFace
+    transformer. Shape-preserving: input ``(B, T, d_model)`` -> output
+    ``(B, T, d_model)``.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        mid_window: int = 128,
+        use_learned_gate: bool = False,
+    ):
+        super().__init__()
+        self.d_model = d_model
+        self.low = LowBandEncoder(d_model)
+        self.mid = MidBandEncoder(d_model, window_size=mid_window)
+        self.high = HighBandEncoder(d_model)
+        self.gate: BandGate | None = BandGate(d_model) if use_learned_gate else None
+
+    def encode(
+        self, hidden: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> FrequencyBands:
+        """Run the three band encoders and return them without fusion."""
+        return FrequencyBands(
+            low=self.low(hidden, mask=mask),
+            mid=self.mid(hidden),
+            high=self.high(hidden),
+        )
+
+    def forward(
+        self, hidden: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        bands = self.encode(hidden, mask=mask)
+        return fuse_bands(bands.low, bands.mid, bands.high, gate_params=self.gate)
+
+
+def encode_bands(
+    hidden: torch.Tensor,
+    *,
+    d_model: int | None = None,
+    mid_window: int = 128,
+    mask: torch.Tensor | None = None,
+) -> FrequencyBands:
+    """Convenience functional wrapper for a one-shot encode.
+
+    Builds a throwaway :class:`FrequencyLayeredEncoder` with fresh weights -
+    only useful for diagnostics and smoke tests; normal usage should
+    instantiate :class:`FrequencyLayeredEncoder` once and reuse it.
+    """
+    d = d_model or hidden.shape[-1]
+    encoder = FrequencyLayeredEncoder(d_model=d, mid_window=mid_window)
+    encoder.eval()
+    with torch.no_grad():
+        return encoder.encode(hidden, mask=mask)

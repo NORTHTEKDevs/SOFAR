@@ -1,0 +1,254 @@
+# CONFIDENTIAL - PATENT PENDING
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
+# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
+"""
+SOFAR Command-Line Interface
+============================
+
+Subcommands
+-----------
+
+- ``sofar map <model>`` - SVD a model and save its ChannelMap.
+- ``sofar patch <model> <channel_map>`` - inject beam-steering adapter.
+- ``sofar bench <model> [--patched]`` - run benchmark suite.
+- ``sofar report <results_dir>`` - build a markdown comparison.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from sofar.mapper import ChannelMap, map_channels
+from sofar.attention import patch as sofar_patch
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _load_model(model_name: str):
+    """Lazy import so argparse --help works without torch/transformers."""
+    from transformers import AutoModelForCausalLM
+
+    return AutoModelForCausalLM.from_pretrained(model_name)
+
+
+def _parse_context_lengths(spec: str) -> list[int]:
+    return [int(x.strip()) for x in spec.split(",") if x.strip()]
+
+
+# ---------------------------------------------------------------------------
+# Subcommand implementations
+# ---------------------------------------------------------------------------
+
+
+def cmd_map(args: argparse.Namespace) -> int:
+    model = _load_model(args.model)
+    channel_map = map_channels(
+        model, model_name=args.model, top_k=args.top_k
+    )
+    out = Path(args.output) if args.output else Path(f"{_safe(args.model)}_channels.json")
+    channel_map.save(out)
+    print(f"Saved ChannelMap ({channel_map.num_layers} layers, d={channel_map.d_model}) -> {out}")
+    return 0
+
+
+def cmd_patch(args: argparse.Namespace) -> int:
+    model = _load_model(args.model)
+    channel_map = ChannelMap.load(args.channel_map)
+    patched = sofar_patch(
+        model, channel_map, rank=args.rank, top_k_directions=args.top_k
+    )
+    out = Path(args.output) if args.output else Path(f"{_safe(args.model)}-sofar")
+    out.mkdir(parents=True, exist_ok=True)
+    patched.save_pretrained(out)
+    # Persist the adapter state separately (save_pretrained won't catch it)
+    import torch
+
+    torch.save(patched.sofar_adapters.state_dict(), out / "sofar_adapters.pt")
+    channel_map.save(out / "channel_map.json")
+    print(f"Patched model saved -> {out}")
+    return 0
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    from sofar.benchmarks import run_benchmark
+
+    model = _load_model(args.model)
+    lengths = _parse_context_lengths(args.context_lengths)
+    suites = [s.strip() for s in args.suite.split(",") if s.strip()]
+
+    if args.patched and args.channel_map:
+        channel_map = ChannelMap.load(args.channel_map)
+        model = sofar_patch(model, channel_map, rank=args.rank)
+
+    results = run_benchmark(
+        model,
+        suite=suites,
+        context_lengths=lengths,
+        patched=args.patched,
+        model_name=args.model,
+        seed=args.seed,
+    )
+    out_dir = Path(args.output or "results")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tag = "sofar" if args.patched else "baseline"
+    out = out_dir / f"{_safe(args.model)}_{tag}.json"
+    results.save(out)
+    print(f"Benchmark results -> {out}")
+    for suite_name, suite in results.suites.items():
+        print(f"  {suite_name}:")
+        for length, score in sorted(suite.per_length.items()):
+            print(f"    {length:>6d}  {score:.3f}")
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    results_dir = Path(args.results_dir)
+    files = sorted(results_dir.glob("*.json"))
+    if not files:
+        print(f"No JSON results found in {results_dir}", file=sys.stderr)
+        return 1
+
+    runs: list[dict] = []
+    for f in files:
+        runs.append(json.loads(f.read_text(encoding="utf-8")))
+
+    lines: list[str] = []
+    lines.append("# SOFAR Benchmark Report")
+    lines.append("")
+    lines.append(f"Runs analysed: {len(runs)}")
+    lines.append("")
+
+    # Group by model
+    by_model: dict[str, dict[bool, dict]] = {}
+    for r in runs:
+        by_model.setdefault(r["model_name"], {})[r["patched"]] = r
+
+    for model_name, variants in by_model.items():
+        lines.append(f"## {model_name}")
+        lines.append("")
+        baseline = variants.get(False)
+        patched = variants.get(True)
+        suites = sorted(
+            set((baseline or {}).get("suites", {}).keys())
+            | set((patched or {}).get("suites", {}).keys())
+        )
+        if not suites:
+            lines.append("_no suite results_")
+            continue
+        for suite in suites:
+            lines.append(f"### {suite}")
+            lines.append("")
+            lines.append("| context | baseline | sofar | delta |")
+            lines.append("| ---: | ---: | ---: | ---: |")
+            lengths = sorted(
+                set(
+                    (baseline or {}).get("suites", {}).get(suite, {}).get("per_length", {})
+                )
+                | set(
+                    (patched or {}).get("suites", {}).get(suite, {}).get("per_length", {})
+                )
+            )
+            for L in lengths:
+                b = (
+                    baseline["suites"][suite]["per_length"].get(str(L))
+                    if baseline else None
+                )
+                p = (
+                    patched["suites"][suite]["per_length"].get(str(L))
+                    if patched else None
+                )
+                delta = (p - b) if (b is not None and p is not None) else None
+                row = (
+                    f"| {L} | "
+                    f"{('-' if b is None else f'{b:.3f}')} | "
+                    f"{('-' if p is None else f'{p:.3f}')} | "
+                    f"{('-' if delta is None else f'{delta:+.3f}')} |"
+                )
+                lines.append(row)
+            lines.append("")
+
+    out = Path(args.out or "reports/report.md")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Report -> {out}")
+    return 0
+
+
+def _safe(name: str) -> str:
+    return name.replace("/", "_").replace(":", "_")
+
+
+# ---------------------------------------------------------------------------
+# Parser
+# ---------------------------------------------------------------------------
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="sofar",
+        description="SOFAR: bio-inspired acoustic geometry routing for transformers.",
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    # map
+    p_map = sub.add_parser("map", help="Compute a model's ChannelMap via SVD.")
+    p_map.add_argument("model", help="HuggingFace model name or local path.")
+    p_map.add_argument("--output", help="Output ChannelMap JSON path.")
+    p_map.add_argument("--top-k", type=int, default=None,
+                       help="Keep only the top-K directions per layer.")
+    p_map.set_defaults(func=cmd_map)
+
+    # patch
+    p_patch = sub.add_parser("patch", help="Inject SOFAR beam-steering adapter.")
+    p_patch.add_argument("model", help="Base HuggingFace model.")
+    p_patch.add_argument("channel_map", help="ChannelMap JSON path.")
+    p_patch.add_argument("--output", help="Output directory for patched model.")
+    p_patch.add_argument("--rank", type=int, default=8, help="LoRA rank.")
+    p_patch.add_argument("--top-k", type=int, default=4,
+                         help="Number of top directions to feed adapter.")
+    p_patch.set_defaults(func=cmd_patch)
+
+    # bench
+    p_bench = sub.add_parser("bench", help="Run benchmark suite.")
+    p_bench.add_argument("model", help="HuggingFace model or local path.")
+    p_bench.add_argument("--patched", action="store_true",
+                         help="Apply SOFAR adapter before benching.")
+    p_bench.add_argument("--channel-map", default=None,
+                         help="ChannelMap path (required with --patched).")
+    p_bench.add_argument("--suite", default="needle,multihop,fidelity",
+                         help="Comma-separated suite names.")
+    p_bench.add_argument("--context-lengths", default="4096,16384",
+                         help="Comma-separated token budgets.")
+    p_bench.add_argument("--rank", type=int, default=8)
+    p_bench.add_argument("--seed", type=int, default=0)
+    p_bench.add_argument("--output", default="results",
+                         help="Output directory for result JSON.")
+    p_bench.set_defaults(func=cmd_bench)
+
+    # report
+    p_report = sub.add_parser(
+        "report", help="Build a comparison markdown from result JSONs."
+    )
+    p_report.add_argument("results_dir", nargs="?", default="results",
+                          help="Directory containing benchmark JSON files.")
+    p_report.add_argument("--out", default=None,
+                          help="Output markdown path.")
+    p_report.set_defaults(func=cmd_report)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
