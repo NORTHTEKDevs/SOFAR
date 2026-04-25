@@ -1,0 +1,43 @@
+# SOFAR + Ollama integration template
+#
+# Status: DOCUMENTATION ONLY in v0.3.0. Ollama serves GGUF-quantised
+# models; SOFAR adapters live in PyTorch float weights. Direct loading
+# of SOFAR-patched models into Ollama is not yet supported in the
+# upstream ollama runtime.
+#
+# Two paths to use SOFAR with Ollama-style local inference:
+#
+# Path 1 (recommended today): use llama.cpp with PyTorch -> GGUF
+# ----------------------------------------------------------------
+# 1. Train SOFAR adapter as usual:
+#       python examples/run_demo.py --model <your-model>
+# 2. Merge adapter weights into base model (planned in v0.4.0;
+#    until then, run with the adapter-attached PyTorch model directly).
+# 3. Convert to GGUF with llama.cpp:
+#       python <llama.cpp>/convert_hf_to_gguf.py <your-merged-model>
+# 4. Quantise:
+#       <llama.cpp>/llama-quantize merged.gguf merged-q5_k_m.gguf q5_k_m
+# 5. Place merged-q5_k_m.gguf at the FROM line below.
+#
+# Path 2: serve SOFAR-patched HF model directly via FastAPI sidecar
+# ------------------------------------------------------------------
+# Until v0.4.0 ships GGUF support, the recommended path for production
+# inference is to wrap the SOFAR-patched HF model in a small FastAPI
+# service that mimics Ollama's API. See examples/sidecar.py (planned).
+#
+# Once v0.4.0 ships, the Modelfile below will work directly:
+
+FROM ./sofar-patched-merged-q5_k_m.gguf
+
+PARAMETER temperature 0.0
+PARAMETER num_ctx 8192
+PARAMETER top_p 1.0
+
+SYSTEM """
+You are an assistant deployed with SOFAR (Signal-Optimized
+Frequency-Aligned Routing) long-context routing. You have improved recall
+on facts from earlier in the context window. Cite the exact text when
+you reference earlier-context information.
+"""
+
+# License: Northtek proprietary, patent pending. See LICENSE.

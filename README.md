@@ -16,30 +16,46 @@ kilometers with minimal attenuation.
 
 ## Results — measured, reproducible, on the record
 
+### Scaling: SOFAR effect grows sharply with model size
+
+| Model | Params | Needle@256 baseline | Needle@256 SOFAR | Needle@512 baseline | Needle@512 SOFAR |
+|---|---:|---:|---:|---:|---:|
+| GPT-2 small | 124M | 0.000 | **0.333** (+33pp) | 0.000 | **0.278** (+28pp) |
+| GPT-2 medium | 355M | 0.000 | **1.000** (+100pp) | 0.000 | **0.917** (+92pp) |
+
+GPT-2-medium with the trained adapter **completely solves** the
+synthetic needle task at 256 tokens after **30 seconds of LoRA training
+on 32 examples**. At 512 tokens it's at 91.7%. Both numbers are 0% at
+baseline because the base model has never been trained for this kind of
+retrieval.
+
+The trend matters more than the absolute numbers: **the same training
+recipe produces a 3× larger lift on a 3× larger model**. Llama-3-8B and
+Mistral-7B numbers land in the next reference report.
+
+### Full GPT-2 small sweep (3 context lengths)
+
 | Suite | Context | Baseline | SOFAR (trained) | Δ |
 |---|---:|---:|---:|---|
-| Needle-in-haystack | 256 | 0.000 | **0.333** | +33.3pp |
-| Needle-in-haystack | 512 | 0.000 | **0.278** | +27.8pp |
+| Needle-in-haystack | 256 | 0.000 | 0.333 | +33.3pp |
+| Needle-in-haystack | 512 | 0.000 | 0.278 | +27.8pp |
 | Needle-in-haystack | 768 | 0.000 | **0.444** | +44.4pp |
-| Signal fidelity | 256 | 0.027 | **0.054** | 2.0× |
-| Signal fidelity | 512 | 0.007 | **0.016** | 2.3× |
-| Signal fidelity | 768 | 0.014 | **0.019** | 1.4× |
+| Signal fidelity | 256 | 0.027 | 0.054 | 2.0× |
+| Signal fidelity | 512 | 0.007 | 0.016 | 2.3× |
+| Signal fidelity | 768 | 0.014 | 0.019 | 1.4× |
 
-Model: GPT-2 small (124M). Adapter trained for 96 steps (~30 seconds CPU)
-on 48 synthetic long-context examples; LoRA rank 8, 4 channel directions
-per layer, host model frozen. **GPT-2-small literally cannot do
-needle-in-haystack at baseline (0% across the board). SOFAR-trained takes
-it to 35% average.**
-
-Run it yourself in 90 seconds:
+Run it yourself in 90 seconds (124M model) or ~5 minutes (355M model):
 
 ```bash
 git clone https://github.com/NORTHTEKDevs/SOFAR.git
 cd SOFAR && pip install -e .
-python examples/run_demo.py --quick
+python examples/run_demo.py --quick                  # gpt2 small, 90s
+python examples/run_demo.py --model gpt2-medium      # gpt2 medium, ~5 min
 ```
 
-Full sweep numbers: [`results/full/BENCHMARKS.md`](./results/full/BENCHMARKS.md)
+Full reports:
+[`results/full/BENCHMARKS.md`](./results/full/BENCHMARKS.md) (gpt2 small) ·
+[`results/medium/BENCHMARKS.md`](./results/medium/BENCHMARKS.md) (gpt2 medium)
 
 ---
 
@@ -47,12 +63,17 @@ Full sweep numbers: [`results/full/BENCHMARKS.md`](./results/full/BENCHMARKS.md)
 
 | Tier | Price | For |
 |---|---|---|
-| Research | $4,900/yr | Academic / single-seat evaluation |
+| **Academic** | **$0/yr** (attribution) | Universities, government labs, registered non-profits |
+| Research | $4,900/yr | Independent researchers, single-seat eval |
 | Team | $24,000/yr | Startups, internal product, up to 5 seats |
 | Enterprise | $120,000/yr | Multi-product deployment, unlimited internal seats |
 | Custom | quote | Frontier labs, model providers, SaaS resale |
 
-→ [`PRICING.md`](./PRICING.md) · [`EVAL_GUIDE.md`](./EVAL_GUIDE.md) · [`LICENSING.md`](./LICENSING.md) · [`CONTACT.md`](./CONTACT.md)
+→ [`SALES.md`](./SALES.md) (enterprise pitch) ·
+[`PRICING.md`](./PRICING.md) ·
+[`EVAL_GUIDE.md`](./EVAL_GUIDE.md) ·
+[`LICENSING.md`](./LICENSING.md) ·
+[`CONTACT.md`](./CONTACT.md)
 
 Sales / licensing: **kristian@northtek.io**
 

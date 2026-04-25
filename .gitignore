@@ -37,6 +37,7 @@ reports/*.md
 results/*
 !results/demo/
 !results/full/
+!results/medium/
 results/*.pt
 results/**/*.pt
 

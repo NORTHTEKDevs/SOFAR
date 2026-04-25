@@ -33,6 +33,12 @@ from sofar.training import (
     save_adapter_checkpoint,
     train_adapter,
 )
+from sofar.corpora import (
+    make_code_corpus,
+    make_legal_corpus,
+    make_medical_corpus,
+    make_mixed_corpus,
+)
 
 __version__ = "0.1.0"
 __all__ = [
@@ -62,4 +68,9 @@ __all__ = [
     "train_adapter",
     "save_adapter_checkpoint",
     "load_adapter_checkpoint",
+    # corpora
+    "make_legal_corpus",
+    "make_medical_corpus",
+    "make_code_corpus",
+    "make_mixed_corpus",
 ]

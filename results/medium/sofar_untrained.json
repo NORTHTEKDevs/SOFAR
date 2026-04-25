@@ -1,0 +1,31 @@
+{
+  "model_name": "gpt2-medium-untrained",
+  "patched": true,
+  "context_lengths": [
+    256,
+    512
+  ],
+  "created_at": "2026-04-25T20:03:54.836984+00:00",
+  "suites": {
+    "needle": {
+      "suite": "needle",
+      "model_name": "gpt2-medium-untrained",
+      "patched": true,
+      "per_length": {
+        "256": 0.0,
+        "512": 0.0
+      },
+      "notes": "Magic-number retrieval across injected needle positions."
+    },
+    "fidelity": {
+      "suite": "fidelity",
+      "model_name": "gpt2-medium-untrained",
+      "patched": true,
+      "per_length": {
+        "256": 0.06210887432098389,
+        "512": 0.02920517325401306
+      },
+      "notes": "End-of-context divergence between marker and no-marker runs."
+    }
+  }
+}

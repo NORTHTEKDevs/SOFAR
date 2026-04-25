@@ -79,6 +79,28 @@ must execute a fresh license at its appropriate tier within 30 days.
 
 ## Tier-specific terms
 
+### Academic ($0 / year)
+
+- **Eligibility**: students, postdocs, faculty at accredited universities,
+  government research labs, registered 501(c)(3) non-profits.
+- **Seats**: one named PI plus their direct supervisees.
+- **Deployment**: research environments only. No commercial / production
+  deployments. No bundling into a product or service that generates
+  revenue.
+- **Publication**: required attribution ("Northtek SOFAR (v0.x.x), used
+  under academic license"). Drafts that disclose architectural details
+  must be sent to `kristian@northtek.io` 24 hours before public posting
+  for technical review. We may suggest corrections; we do not gate
+  publication.
+- **Patent**: Academic-tier work that produces independent inventions —
+  the licensee retains ownership of those inventions. Inventions that
+  build directly on SOFAR's claimed methods (channel mapping via SVD,
+  beam-steering attention modes, multi-resolution band fusion) are
+  subject to a no-cost cross-license to Northtek.
+- **Termination**: license auto-terminates 30 days after the licensee
+  leaves the qualifying institution. To continue, request a Research
+  tier license at the standard fee.
+
 ### Research ($4,900 / year)
 
 - **Seats**: 1 named user.

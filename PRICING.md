@@ -13,6 +13,38 @@ integration window.
 
 ## Tiers
 
+### Academic — **$0 / year** (with attribution)
+
+For students, postdocs, and faculty at accredited research institutions
+(universities, government labs, registered non-profits) who want to use
+SOFAR in published research.
+
+| Includes | |
+|---|---|
+| Source-code license | full repo, single named PI + their direct students |
+| Pre-trained adapter weights | for GPT-2 family models |
+| ChannelMap presets | for the same models |
+| Calibration corpus | the synthetic dataset + the three vertical templates |
+| Reproduction scripts | `examples/run_demo.py` |
+| Updates | continuous |
+| Support | community email; best-effort response |
+| Publication rights | yes, with mandatory attribution + 24-hour technical-review SLA |
+
+**Requirements:**
+
+- Cite Northtek SOFAR in any paper, preprint, or talk that uses the work.
+- Submit drafts touching SOFAR's claims to `kristian@northtek.io` for
+  technical review (24-hour SLA) before public posting. We reserve the
+  right to suggest factual corrections; we do **not** gate publication.
+- Do not deploy in commercial / production systems. Move to Research or
+  Team tier if the work transitions to commercial use.
+
+To activate: email `kristian@northtek.io` with your institutional
+affiliation, advisor / PI name, and a one-paragraph research description.
+Approved within 1-2 business days.
+
+---
+
 ### Research — $4,900 / year (single seat)
 
 For independent researchers, postdocs, and small academic groups who want
