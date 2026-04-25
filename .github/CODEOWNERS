@@ -1,0 +1,14 @@
+# Code Owners for SOFAR
+# Every change to this repository requires review by @NORTHTEKDevs.
+# This is enforced by branch protection on `main`.
+
+* @NORTHTEKDevs
+
+# Extra-vigilant ownership on IP-sensitive paths.
+PATENT_NOTES.md @NORTHTEKDevs
+LICENSE @NORTHTEKDevs
+sofar/mapper.py @NORTHTEKDevs
+sofar/attention.py @NORTHTEKDevs
+sofar/encoder.py @NORTHTEKDevs
+sofar/benchmarks/fidelity.py @NORTHTEKDevs
+.github/ @NORTHTEKDevs

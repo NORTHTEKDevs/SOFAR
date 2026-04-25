@@ -1,0 +1,45 @@
+# Dependabot configuration for SOFAR
+# Watches Python deps in requirements.txt + pyproject.toml and opens PRs
+# for security patches. Schedule is weekly to keep noise low; security
+# updates are applied as they are published regardless of schedule.
+
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "NORTHTEKDevs"
+    assignees:
+      - "NORTHTEKDevs"
+    commit-message:
+      prefix: "deps"
+      prefix-development: "deps-dev"
+      include: "scope"
+    labels:
+      - "dependencies"
+    # Group routine updates to cut PR noise; security PRs are NOT grouped
+    # so each gets reviewed individually.
+    groups:
+      python-minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    reviewers:
+      - "NORTHTEKDevs"
+    commit-message:
+      prefix: "ci"
+    labels:
+      - "dependencies"
+      - "ci"
