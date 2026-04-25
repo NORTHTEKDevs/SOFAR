@@ -19,15 +19,27 @@ def test_beam_mode_enum_values():
     assert {m.value for m in BeamMode} == {"focus", "sweep", "track"}
 
 
-def test_select_beam_mode_depth_schedule():
-    x = torch.randn(1, 4, 8)
+def test_select_beam_mode_alignment_or_depth():
+    """The v0.2.0 selector is alignment-driven with a depth fallback.
+
+    With orthogonal random tensors (low alignment), the policy falls through
+    to a depth schedule with a 0.65 transition: early/middle = SWEEP, late =
+    FOCUS. To force the high-alignment branch, we explicitly construct
+    aligned hidden states.
+    """
+    torch.manual_seed(0)
     direction = torch.randn(8)
-    # early layer -> SWEEP
-    assert select_beam_mode(x, direction, layer_idx=0, num_layers=10) == BeamMode.SWEEP
-    # middle layer -> TRACK
-    assert select_beam_mode(x, direction, layer_idx=5, num_layers=10) == BeamMode.TRACK
-    # late layer -> FOCUS
-    assert select_beam_mode(x, direction, layer_idx=9, num_layers=10) == BeamMode.FOCUS
+    # Random hidden -> low alignment with `direction` -> depth-fallback path.
+    random_hidden = torch.randn(1, 4, 8)
+    early = select_beam_mode(random_hidden, direction, layer_idx=0, num_layers=10)
+    late = select_beam_mode(random_hidden, direction, layer_idx=9, num_layers=10)
+    assert early == BeamMode.SWEEP, f"early random = {early}"
+    assert late == BeamMode.FOCUS, f"late random = {late}"
+
+    # Construct hidden that's strongly aligned with `direction`.
+    aligned = direction.unsqueeze(0).unsqueeze(0).expand(1, 4, 8).clone()
+    chosen = select_beam_mode(aligned, direction, layer_idx=5, num_layers=10)
+    assert chosen == BeamMode.TRACK, f"high alignment = {chosen}"
 
 
 def test_adapter_forward_shape_and_zero_init():

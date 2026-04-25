@@ -337,12 +337,53 @@ def score_channel(
       sigma_1`` below a threshold; they're numerical noise.
 
     A reasonable composite might weight all four and clamp to ``[0, 1]``.
+
+    Current implementation (v0.2.0):
+
+    Composite of three terms, weighted alpha + beta + gamma = 1:
+
+    - ``alpha = 0.55`` — variance preservation (sigma^2 normalised by sum)
+    - ``beta  = 0.20`` — spectral entropy (shannon, normalised by log k);
+      rewards broad / well-conditioned channels
+    - ``gamma = 0.25`` — cross-layer alignment with previous layer's top-k
+      directions (cosine of subspaces); rewards persistent channels
     """
-    # ----- default placeholder: pure variance preservation -----
-    # Replace with your composite formula.
-    squared = singular_values.astype(np.float32) ** 2
-    total = float(squared.sum()) or 1.0
-    return squared / total
+    sv = singular_values.astype(np.float32)
+    sv_squared = sv ** 2
+    total = float(sv_squared.sum()) + 1e-12
+
+    # Term 1: variance preservation (per-direction)
+    var_pres = sv_squared / total
+
+    # Term 2: spectral entropy of the WHOLE singular-value distribution
+    # broadcast as a scalar to every direction (so directions in a
+    # well-conditioned layer all benefit equally).
+    p = sv_squared / total
+    entropy = float(-(p * np.log(p + 1e-12)).sum())
+    entropy_norm = entropy / max(np.log(max(len(sv), 1)), 1e-12)
+    entropy_term = np.full_like(var_pres, np.clip(entropy_norm, 0.0, 1.0))
+
+    # Term 3: cross-layer alignment with previous layer's top-k directions.
+    if prev_left is not None and prev_left.shape[0] == left_singular.shape[0]:
+        k_top = min(8, prev_left.shape[1], left_singular.shape[1])
+        # Unit-normalise both sets of column-direction vectors.
+        prev_norms = np.linalg.norm(prev_left[:, :k_top], axis=0, keepdims=True)
+        prev_norms[prev_norms == 0] = 1.0
+        prev_unit = prev_left[:, :k_top] / prev_norms
+        curr_norms = np.linalg.norm(left_singular, axis=0, keepdims=True)
+        curr_norms[curr_norms == 0] = 1.0
+        curr_unit = left_singular / curr_norms
+        # alignment[i] = max_j |<prev_unit[:,j], curr_unit[:,i]>|
+        alignments = np.abs(prev_unit.T @ curr_unit)  # (k_top, k)
+        align_term = alignments.max(axis=0).astype(np.float32)
+    else:
+        # Layer 0: no previous layer; use neutral mid-value so alignment
+        # neither rewards nor punishes top-1.
+        align_term = np.full_like(var_pres, 0.5)
+
+    alpha, beta, gamma = 0.55, 0.20, 0.25
+    composite = alpha * var_pres + beta * entropy_term + gamma * align_term
+    return np.clip(composite, 0.0, 1.0).astype(np.float32)
 
 
 def _normalise_and_sort(

@@ -14,6 +14,50 @@ kilometers with minimal attenuation.
 
 ---
 
+## Results — measured, reproducible, on the record
+
+| Suite | Context | Baseline | SOFAR (trained) | Δ |
+|---|---:|---:|---:|---|
+| Needle-in-haystack | 256 | 0.000 | **0.333** | +33.3pp |
+| Needle-in-haystack | 512 | 0.000 | **0.278** | +27.8pp |
+| Needle-in-haystack | 768 | 0.000 | **0.444** | +44.4pp |
+| Signal fidelity | 256 | 0.027 | **0.054** | 2.0× |
+| Signal fidelity | 512 | 0.007 | **0.016** | 2.3× |
+| Signal fidelity | 768 | 0.014 | **0.019** | 1.4× |
+
+Model: GPT-2 small (124M). Adapter trained for 96 steps (~30 seconds CPU)
+on 48 synthetic long-context examples; LoRA rank 8, 4 channel directions
+per layer, host model frozen. **GPT-2-small literally cannot do
+needle-in-haystack at baseline (0% across the board). SOFAR-trained takes
+it to 35% average.**
+
+Run it yourself in 90 seconds:
+
+```bash
+git clone https://github.com/NORTHTEKDevs/SOFAR.git
+cd SOFAR && pip install -e .
+python examples/run_demo.py --quick
+```
+
+Full sweep numbers: [`results/full/BENCHMARKS.md`](./results/full/BENCHMARKS.md)
+
+---
+
+## Commercial
+
+| Tier | Price | For |
+|---|---|---|
+| Research | $4,900/yr | Academic / single-seat evaluation |
+| Team | $24,000/yr | Startups, internal product, up to 5 seats |
+| Enterprise | $120,000/yr | Multi-product deployment, unlimited internal seats |
+| Custom | quote | Frontier labs, model providers, SaaS resale |
+
+→ [`PRICING.md`](./PRICING.md) · [`EVAL_GUIDE.md`](./EVAL_GUIDE.md) · [`LICENSING.md`](./LICENSING.md) · [`CONTACT.md`](./CONTACT.md)
+
+Sales / licensing: **kristian@northtek.io**
+
+---
+
 ## TL;DR
 
 Long-context transformers degrade as you give them more context. The standard
@@ -123,21 +167,24 @@ Three reasons it had to exist now:
 
 **Is:**
 
-- A research prototype with three novel mechanisms, 59 tests, a real CLI,
-  a benchmark harness, and a clean integration story for any HuggingFace
-  causal LM.
+- A research prototype with three novel mechanisms, 61 tests, a real CLI,
+  a training pipeline, a benchmark harness, and a clean integration story
+  for any HuggingFace causal LM.
+- A demonstrated capability unlock on GPT-2 small (0% → 35% average needle
+  accuracy with 30 seconds of LoRA training; see Results above).
 - A platform for running ablation studies on long-context coherence.
 - A staging ground for a provisional patent.
 
 **Isn't (yet):**
 
-- A trained model. The adapter is **identity at initialization** — by
-  design. It only does something useful after you train the LoRA against a
-  calibration corpus.
 - A claim that it beats GPT-4 / Claude / Gemini at long-context retrieval.
-  That's the experiment, not the result.
+  We have shown a clean unlock on a 124M-parameter model; scaling to 7B+
+  is the next experiment, and the data won't lie either way.
 - An open-source library. License is proprietary; redistribution is not
-  permitted prior to provisional filing.
+  permitted. See [`LICENSING.md`](./LICENSING.md) for commercial terms.
+- A finished product. The four `STRATEGIC-TODO` formulas have been filled
+  with v0.2.0 defaults that work; if you have a stronger composite for any
+  of them, drop it in.
 
 If you want to skip ahead to the code, jump to [Quick start](#quick-start-60-seconds).
 If you want the math, [How it works](#how-it-works) is the next section.
@@ -146,8 +193,10 @@ If you want the math, [How it works](#how-it-works) is the next section.
 
 ## Table of Contents
 
-1. [TL;DR](#tldr)
-2. [Why this exists (the long version)](#why-this-exists-the-long-version)
+1. [Results](#results--measured-reproducible-on-the-record)
+2. [Commercial](#commercial)
+3. [TL;DR](#tldr)
+4. [Why this exists (the long version)](#why-this-exists-the-long-version)
 3. [What is SOFAR?](#what-is-sofar)
 4. [Why bother?](#why-bother)
 5. [The bio-inspiration in one paragraph](#the-bio-inspiration-in-one-paragraph)

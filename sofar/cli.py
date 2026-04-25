@@ -23,6 +23,12 @@ from pathlib import Path
 
 from sofar.mapper import ChannelMap, map_channels
 from sofar.attention import patch as sofar_patch
+from sofar.training import (
+    TrainingConfig,
+    make_synthetic_corpus,
+    save_adapter_checkpoint,
+    train_adapter,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +108,50 @@ def cmd_patch(args: argparse.Namespace) -> int:
     torch.save(patched.sofar_adapters.state_dict(), out / "sofar_adapters.pt")
     channel_map.save(out / "channel_map.json")
     print(f"Patched model saved -> {out}")
+    return 0
+
+
+def cmd_train(args: argparse.Namespace) -> int:
+    """Train the SOFAR adapter on a synthetic calibration corpus."""
+    from transformers import AutoTokenizer
+
+    model = _load_model(args.model)
+    channel_map = ChannelMap.load(args.channel_map)
+    patched = sofar_patch(
+        model, channel_map, rank=args.rank,
+        top_k_directions=args.top_k, seed=args.seed,
+        freeze_base=True,
+    )
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    corpus = make_synthetic_corpus(
+        n=args.corpus_size, ctx_chars=args.ctx_chars, seed=args.seed,
+    )
+    cfg = TrainingConfig(
+        epochs=args.epochs,
+        learning_rate=args.lr,
+        max_length=args.max_length,
+        log_every=args.log_every,
+        seed=args.seed,
+    )
+    print(
+        f"[sofar.train] model={args.model} corpus={len(corpus)} "
+        f"epochs={cfg.epochs} lr={cfg.learning_rate}"
+    )
+    result = train_adapter(patched, tokenizer, corpus, config=cfg)
+    print(
+        f"[sofar.train] done: steps={result.steps} "
+        f"loss {result.initial_loss:.4f} -> {result.final_loss:.4f} "
+        f"(delta {result.loss_delta:+.4f}) "
+        f"best={result.best_loss:.4f} elapsed={result.seconds_elapsed:.1f}s"
+    )
+    out_dir = Path(args.output) if args.output else Path(f"{_safe(args.model)}-sofar-trained")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_adapter_checkpoint(patched, out_dir / "sofar_adapters.pt")
+    channel_map.save(out_dir / "channel_map.json")
+    (out_dir / "training_result.json").write_text(
+        json.dumps(result.to_json(), indent=2), encoding="utf-8"
+    )
+    print(f"[sofar.train] saved -> {out_dir}")
     return 0
 
 
@@ -247,6 +297,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("--seed", type=int, default=None,
                          help="Seed torch RNG for deterministic LoRA init.")
     p_patch.set_defaults(func=cmd_patch)
+
+    # train
+    p_train = sub.add_parser(
+        "train", help="Train the SOFAR adapter on a synthetic calibration corpus."
+    )
+    p_train.add_argument("model", help="Base HuggingFace model.")
+    p_train.add_argument("channel_map", help="ChannelMap JSON path.")
+    p_train.add_argument("--output", help="Output dir for trained adapter.")
+    p_train.add_argument("--rank", type=_positive_int, default=8)
+    p_train.add_argument("--top-k", type=_positive_int, default=4)
+    p_train.add_argument("--corpus-size", type=_positive_int, default=64)
+    p_train.add_argument("--ctx-chars", type=_positive_int, default=600)
+    p_train.add_argument("--epochs", type=_positive_int, default=3)
+    p_train.add_argument("--lr", type=float, default=5e-4)
+    p_train.add_argument("--max-length", type=_positive_int, default=512)
+    p_train.add_argument("--log-every", type=int, default=25)
+    p_train.add_argument("--seed", type=int, default=0)
+    p_train.set_defaults(func=cmd_train)
 
     # bench
     p_bench = sub.add_parser("bench", help="Run benchmark suite.")

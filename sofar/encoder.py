@@ -216,6 +216,66 @@ class BandGate(nn.Module):
         return (weights * stacked).sum(dim=-2)
 
 
+class EntropyAdaptiveGate(nn.Module):
+    """Entropy-adaptive band gate (research-grade alternative to BandGate).
+
+    Conditions the band weights on a measured "uncertainty" signal: the
+    entropy of a small attention distribution computed from ``high`` over
+    its own sequence positions. High entropy (broad attention -> the model
+    is uncertain) shifts weight toward LOW (global intent); low entropy
+    (concentrated attention -> the model knows what it's looking at) shifts
+    weight toward HIGH (token precision). MID gets the residual mass.
+
+    Matches the SOFAR acoustic metaphor: in fog (uncertainty), whales drop
+    to lower-frequency carrier signals that travel further; in clear water
+    they use higher-frequency, more precise calls.
+    """
+
+    def __init__(self, d_model: int):
+        super().__init__()
+        self.d_model = d_model
+        # A tiny learned probe that produces per-position attention logits.
+        self.probe = nn.Linear(d_model, 1, bias=False)
+        # Per-band scaling vectors so the gate can shape output dim.
+        self.low_scale = nn.Parameter(torch.ones(d_model))
+        self.mid_scale = nn.Parameter(torch.ones(d_model))
+        self.high_scale = nn.Parameter(torch.ones(d_model))
+        # Temperature applied to the entropy-derived weights.
+        self.log_temperature = nn.Parameter(torch.tensor(0.0))
+
+    def forward(
+        self, low: torch.Tensor, mid: torch.Tensor, high: torch.Tensor
+    ) -> torch.Tensor:
+        # Compute attention entropy from the high band's own positions.
+        # logits: (B, T)
+        logits = self.probe(high).squeeze(-1)
+        attn = F.softmax(logits, dim=-1)
+        # Per-batch entropy in [0, log T]
+        entropy = -(attn * torch.log(attn.clamp(min=1e-9))).sum(dim=-1)  # (B,)
+        seq_len = max(high.shape[1], 1)
+        entropy_norm = entropy / max(math.log(seq_len), 1e-6)  # in [0, 1]
+        entropy_norm = entropy_norm.clamp(0.0, 1.0).unsqueeze(-1).unsqueeze(-1)  # (B,1,1)
+
+        # Convert entropy into a 3-way mixture. The temperature controls how
+        # sharply we shift between bands; sigmoid(log_temperature) keeps it
+        # positive but bounded.
+        temp = torch.sigmoid(self.log_temperature) * 2.0 + 0.5  # in (0.5, 2.5)
+        # Soft mixture: w_low rises with entropy, w_high falls; w_mid rides
+        # the middle. Three logits driven by entropy alone.
+        w_low = entropy_norm * temp
+        w_high = (1.0 - entropy_norm) * temp
+        w_mid = torch.ones_like(entropy_norm) * 0.5
+        weights = F.softmax(torch.cat([w_low, w_mid, w_high], dim=-1), dim=-1)
+        # weights shape: (B, 1, 3)
+        w_low_b, w_mid_b, w_high_b = weights[..., 0:1], weights[..., 1:2], weights[..., 2:3]
+
+        return (
+            w_low_b * (low * self.low_scale)
+            + w_mid_b * (mid * self.mid_scale)
+            + w_high_b * (high * self.high_scale)
+        )
+
+
 # ---------------------------------------------------------------------------
 # Public module
 # ---------------------------------------------------------------------------

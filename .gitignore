@@ -27,10 +27,18 @@ checkpoints/
 *.pt
 *.pth
 
-results/
 reports/*.json
 reports/*.md
 !reports/.gitkeep
+
+# Results dirs: ignore default, allow canonical demo + full sweep so the
+# README's "Reproduce" links work without re-running training. Adapter
+# weights stay ignored everywhere because they can balloon to GBs.
+results/*
+!results/demo/
+!results/full/
+results/*.pt
+results/**/*.pt
 
 .env
 .env.local

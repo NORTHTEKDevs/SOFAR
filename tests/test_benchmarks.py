@@ -118,10 +118,24 @@ def test_fidelity_identical_nonzero_vectors_are_zero_fidelity():
 def test_fidelity_opposite_vectors_are_full_fidelity():
     rng = np.random.default_rng(2)
     h = rng.standard_normal((4, 16)).astype(np.float32)
-    # Flip sign on final hidden state -> cosine = -1 -> fidelity = 1.0
-    h_neg = h.copy()
-    h_neg[-1] = -h_neg[-1]
-    assert compute_fidelity_score(h, h_neg) == pytest.approx(1.0, abs=1e-6)
+    # Flip sign on EVERY position so per-position cosine is -1 across the
+    # whole trajectory regardless of weight distribution.
+    h_neg = -h.copy()
+    assert compute_fidelity_score(h, h_neg) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_fidelity_only_last_position_flipped_is_partial():
+    """v0.2.0 weights late positions heavier than early ones; flipping only
+    the very last hidden produces a substantial but not full fidelity score
+    because earlier positions still match."""
+    rng = np.random.default_rng(3)
+    h = rng.standard_normal((8, 16)).astype(np.float32)
+    h_partial = h.copy()
+    h_partial[-1] = -h_partial[-1]
+    score = compute_fidelity_score(h, h_partial)
+    # Last position carries the largest single weight (~37% with tau=2)
+    # and flips cosine from +1 to -1 there, so fidelity should be in (0.1, 0.5).
+    assert 0.05 < score < 0.6, f"got {score}"
 
 
 # ------------------------------------------------------------------

@@ -11,6 +11,7 @@ from sofar.mapper import (
 )
 from sofar.encoder import (
     BandGate,
+    EntropyAdaptiveGate,
     FrequencyBands,
     FrequencyLayeredEncoder,
     encode_bands,
@@ -22,6 +23,15 @@ from sofar.attention import (
     patch,
     select_beam_mode,
     unpatch,
+)
+from sofar.training import (
+    CalibrationExample,
+    TrainingConfig,
+    TrainingResult,
+    load_adapter_checkpoint,
+    make_synthetic_corpus,
+    save_adapter_checkpoint,
+    train_adapter,
 )
 
 __version__ = "0.1.0"
@@ -35,6 +45,7 @@ __all__ = [
     "FrequencyLayeredEncoder",
     "FrequencyBands",
     "BandGate",
+    "EntropyAdaptiveGate",
     "encode_bands",
     "fuse_bands",
     # attention
@@ -43,4 +54,12 @@ __all__ = [
     "select_beam_mode",
     "patch",
     "unpatch",
+    # training
+    "CalibrationExample",
+    "TrainingConfig",
+    "TrainingResult",
+    "make_synthetic_corpus",
+    "train_adapter",
+    "save_adapter_checkpoint",
+    "load_adapter_checkpoint",
 ]

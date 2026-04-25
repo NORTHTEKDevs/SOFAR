@@ -78,9 +78,32 @@ def test_score_channel_default_shape():
         layer_idx=0, prev_left=None,
     )
     assert scores.shape == (k,)
-    # default is variance-preservation: sums to 1, non-negative
-    assert scores.min() >= 0
-    np.testing.assert_allclose(scores.sum(), 1.0, atol=1e-5)
+    # v0.2.0 composite: clamped to [0, 1], non-negative.
+    assert scores.min() >= 0.0
+    assert scores.max() <= 1.0 + 1e-6
+
+
+def test_score_channel_rewards_cross_layer_alignment():
+    """Directions that align with the previous layer's top-k should score
+    higher than directions that don't, holding singular values equal."""
+    rng = np.random.default_rng(0)
+    k = 8
+    d_model = 16
+    sv = np.ones(k, dtype=np.float32)  # identical sv -> only alignment matters
+    left = rng.standard_normal((d_model, k)).astype(np.float32)
+    right = rng.standard_normal((k, 2 * d_model)).astype(np.float32)
+
+    # prev_left where the FIRST direction matches left[:,0] exactly,
+    # other prev directions are random.
+    prev_left = rng.standard_normal((d_model, k)).astype(np.float32)
+    prev_left[:, 0] = left[:, 0]
+
+    scores = score_channel(
+        singular_values=sv, left_singular=left, right_singular=right,
+        layer_idx=1, prev_left=prev_left,
+    )
+    # Direction 0 should score higher than direction k-1 (random alignment).
+    assert scores[0] > scores[-1]
 
 
 def test_layer_channels_top_k_does_not_mutate():

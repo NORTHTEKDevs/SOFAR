@@ -97,12 +97,38 @@ def select_beam_mode(
     The current function is per-layer for simplicity; extend the return type
     to ``list[BeamMode]`` of length ``n_heads`` when you are ready.
     """
-    # ----- default placeholder: depth-based schedule -----
+    # ----- default v0.2.0: alignment + depth composite -----
+    # Compute mean-pooled hidden direction and its absolute alignment with
+    # this layer's top channel direction. High alignment = signal already
+    # lives in the channel -> TRACK to follow it. Low alignment + early
+    # layer = SWEEP across context to find what matches. Low alignment +
+    # late layer = FOCUS, because exploring further is unlikely to pay off.
+    if hidden_states.numel() == 0 or channel_direction.numel() == 0:
+        # Fallback to depth schedule if either tensor is empty.
+        fraction = (layer_idx + 1) / max(num_layers, 1)
+        if fraction < 0.4:
+            return BeamMode.SWEEP
+        if fraction < 0.75:
+            return BeamMode.TRACK
+        return BeamMode.FOCUS
+
+    with torch.no_grad():
+        # Mean over batch and sequence to get a single d_model vector.
+        mean_h = hidden_states.float().mean(dim=tuple(range(hidden_states.ndim - 1)))
+        h_norm = mean_h / (mean_h.norm() + 1e-8)
+        c = channel_direction.float()
+        c_norm = c / (c.norm() + 1e-8)
+        alignment = float(torch.abs(h_norm @ c_norm).item())
+
     fraction = (layer_idx + 1) / max(num_layers, 1)
-    if fraction < 0.4:
-        return BeamMode.SWEEP
-    if fraction < 0.75:
+
+    # Calibrated thresholds: alignment > 0.45 means hidden is meaningfully
+    # in-channel. Depth threshold of 0.65 marks the transition from
+    # exploratory layers (early/middle) to decoding layers (late).
+    if alignment > 0.45:
         return BeamMode.TRACK
+    if fraction < 0.65:
+        return BeamMode.SWEEP
     return BeamMode.FOCUS
 
 

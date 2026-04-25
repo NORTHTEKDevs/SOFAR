@@ -93,21 +93,48 @@ def compute_fidelity_score(
     Any choice must return a single scalar in ``[0, 1]`` so the suite can
     aggregate across context lengths.
     """
-    # ----- default placeholder: cosine similarity of end hiddens -----
-    with_end = np.asarray(hidden_with_marker[-1], dtype=np.float32)
-    without_end = np.asarray(hidden_without_marker[-1], dtype=np.float32)
-    with_norm = float(np.linalg.norm(with_end))
-    without_norm = float(np.linalg.norm(without_end))
-    # If either hidden is a near-zero vector the cosine is ill-defined;
-    # report 0.0 (no detectable marker signal) rather than a bogus 0.5.
-    if with_norm < 1e-6 or without_norm < 1e-6:
+    # ----- v0.2.0: position-weighted spectral divergence -----
+    # We compare the two trajectories at every position with an exponential
+    # weight that emphasises late positions (which is where the early-context
+    # marker signal SHOULD have arrived if the model preserved it). The score
+    # is the weighted mean of cosine *distance* between the two trajectories.
+    h_with = np.asarray(hidden_with_marker, dtype=np.float32)
+    h_wo = np.asarray(hidden_without_marker, dtype=np.float32)
+    if h_with.ndim != 2 or h_wo.ndim != 2:
+        raise ValueError(
+            f"hiddens must be 2-D (seq, d_model); got "
+            f"{h_with.shape} and {h_wo.shape}"
+        )
+    seq = min(h_with.shape[0], h_wo.shape[0])
+    if seq == 0:
         return 0.0
-    w = with_end / with_norm
-    wo = without_end / without_norm
-    cos = float(np.clip(float(np.dot(w, wo)), -1.0, 1.0))
-    # Reward preservation of difference: lower cosine = more of the marker
-    # is expressed -> higher fidelity (naive inverse mapping).
-    return float(1.0 - (cos + 1) / 2)
+    h_with = h_with[:seq]
+    h_wo = h_wo[:seq]
+
+    # Bail out on degenerate (all-zero) trajectories - cosine is undefined.
+    if float(np.linalg.norm(h_with)) < 1e-6 or float(np.linalg.norm(h_wo)) < 1e-6:
+        return 0.0
+
+    # Per-position cosine similarity, robust to zero rows.
+    norms_w = np.linalg.norm(h_with, axis=1, keepdims=True)
+    norms_w[norms_w < 1e-8] = 1.0
+    norms_wo = np.linalg.norm(h_wo, axis=1, keepdims=True)
+    norms_wo[norms_wo < 1e-8] = 1.0
+    cos = (h_with / norms_w * h_wo / norms_wo).sum(axis=1)
+    cos = np.clip(cos.astype(np.float32), -1.0, 1.0)
+
+    # Position weights: exponential from late->early. tau = seq/4 so the
+    # last quarter of positions carries roughly half the total weight.
+    positions = np.arange(seq, dtype=np.float32)
+    tau = max(seq / 4.0, 1.0)
+    weights = np.exp(-(seq - 1 - positions) / tau)
+    weights = weights / (weights.sum() + 1e-12)
+
+    weighted_cos = float((weights * cos).sum())
+    # Map cosine in [-1,1] to fidelity in [0,1] where larger divergence
+    # (lower cosine) means more marker signal preserved through the layers.
+    fidelity = 1.0 - (weighted_cos + 1.0) / 2.0
+    return float(np.clip(fidelity, 0.0, 1.0))
 
 
 # ---------------------------------------------------------------------------
