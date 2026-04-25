@@ -129,7 +129,7 @@ class ChannelMap:
         for l in raw["layers"]:
             directions = np.frombuffer(
                 base64.b64decode(l["directions_b64"]), dtype=np.float32
-            ).reshape(l["directions_shape"])
+            ).reshape(l["directions_shape"]).copy()  # ensure writable
             layers.append(
                 LayerChannels(
                     layer_idx=l["layer_idx"],
@@ -189,39 +189,94 @@ def _iter_transformer_blocks(model: nn.Module, family: str) -> list[nn.Module]:
     )
 
 
+def _is_conv1d(module: nn.Module) -> bool:
+    """True if ``module`` is HuggingFace's ``Conv1D`` (GPT-2 uses this).
+
+    We detect by class name rather than import to avoid a hard dependency
+    on ``transformers`` at import time.
+    """
+    return type(module).__name__ == "Conv1D"
+
+
+def _w_read(module: nn.Module, d_model: int) -> np.ndarray:
+    """Return the weight of a module that *reads* from the residual stream.
+
+    "Reads" means the layer's input is in residual space (``d_model``) and
+    its output is elsewhere (e.g. QKV space, MLP hidden space). We return
+    the weight shaped as ``(out_features, d_model)`` regardless of whether
+    the underlying module is :class:`torch.nn.Linear` or HuggingFace's
+    :class:`Conv1D`, so that stacking + SVD gives right singular vectors in
+    residual-stream space.
+    """
+    w = module.weight.detach().cpu().float().numpy().copy()
+    if _is_conv1d(module):
+        # Conv1D weight is stored as ``(in, out)``; transpose to ``(out, in=d_model)``.
+        return w.T
+    # nn.Linear weight is already ``(out, in=d_model)``; no transpose needed.
+    return w
+
+
+def _w_write(module: nn.Module, d_model: int) -> np.ndarray:
+    """Return the weight of a module that *writes* to the residual stream.
+
+    "Writes" means the layer's output is in residual space (``d_model``).
+    We return the weight shaped as ``(in_features, d_model)`` - input as
+    rows, residual as columns - matching the orientation :func:`_w_read`
+    produces for the reading modules so everything stacks cleanly.
+    """
+    w = module.weight.detach().cpu().float().numpy().copy()
+    if _is_conv1d(module):
+        # Conv1D weight is ``(in, out=d_model)``; already what we want.
+        return w
+    # nn.Linear weight is ``(out=d_model, in)``; transpose to ``(in, d_model)``.
+    return w.T
+
+
 def _extract_residual_projections(
-    block: nn.Module, family: str
+    block: nn.Module, family: str, d_model: int
 ) -> np.ndarray:
     """Stack the residual-stream read/write matrices for a single block.
 
-    Returns a (2 * d_model, k) matrix where rows are concatenated read and
-    write projections onto the residual stream. SVD of this matrix surfaces
-    directions that are simultaneously read and written heavily - the hallmark
-    of a privileged channel.
+    Returns a ``(rows, d_model)`` matrix concatenating read and write
+    projections onto the residual stream. SVD of this matrix surfaces
+    directions that are simultaneously read and written heavily - the
+    hallmark of a privileged channel.
     """
     matrices: list[np.ndarray] = []
 
     if family == "gpt2":
-        c_attn = block.attn.c_attn.weight.detach().cpu().float().numpy()
-        c_proj_attn = block.attn.c_proj.weight.detach().cpu().float().numpy()
-        mlp_fc = block.mlp.c_fc.weight.detach().cpu().float().numpy()
-        mlp_proj = block.mlp.c_proj.weight.detach().cpu().float().numpy()
-        matrices.extend([c_attn, c_proj_attn.T, mlp_fc, mlp_proj.T])
+        matrices.append(_w_read(block.attn.c_attn, d_model))
+        matrices.append(_w_write(block.attn.c_proj, d_model))
+        matrices.append(_w_read(block.mlp.c_fc, d_model))
+        matrices.append(_w_write(block.mlp.c_proj, d_model))
     elif family in {"llama", "mistral", "qwen2"}:
         attn = block.self_attn
-        q = attn.q_proj.weight.detach().cpu().float().numpy()
-        k = attn.k_proj.weight.detach().cpu().float().numpy()
-        v = attn.v_proj.weight.detach().cpu().float().numpy()
-        o = attn.o_proj.weight.detach().cpu().float().numpy()
         mlp = block.mlp
-        gate = mlp.gate_proj.weight.detach().cpu().float().numpy()
-        up = mlp.up_proj.weight.detach().cpu().float().numpy()
-        down = mlp.down_proj.weight.detach().cpu().float().numpy()
-        matrices.extend([q, k, v, o.T, gate, up, down.T])
+        matrices.append(_w_read(attn.q_proj, d_model))
+        matrices.append(_w_read(attn.k_proj, d_model))
+        matrices.append(_w_read(attn.v_proj, d_model))
+        matrices.append(_w_write(attn.o_proj, d_model))
+        matrices.append(_w_read(mlp.gate_proj, d_model))
+        matrices.append(_w_read(mlp.up_proj, d_model))
+        matrices.append(_w_write(mlp.down_proj, d_model))
     else:
+        # Generic fallback: we can't tell reads from writes without
+        # architecture knowledge, so include any Linear/Conv1D whose in or
+        # out dim equals d_model under the read convention. Callers who
+        # need correctness should add an explicit family branch above.
         for m in block.modules():
-            if isinstance(m, nn.Linear):
-                matrices.append(m.weight.detach().cpu().float().numpy())
+            if isinstance(m, nn.Linear) or _is_conv1d(m):
+                w = m.weight.detach().cpu().float().numpy().copy()
+                if w.shape[1] == d_model:
+                    matrices.append(w)
+                elif w.shape[0] == d_model:
+                    matrices.append(w.T)
+        if not matrices:
+            raise RuntimeError(
+                "Generic architecture adapter found no projection modules "
+                f"with a d_model={d_model} axis. Provide an explicit family "
+                f"adapter for {type(block).__name__}."
+            )
 
     return np.concatenate(matrices, axis=0)
 
@@ -317,20 +372,25 @@ def map_channels(
     *,
     model_name: str | None = None,
     top_k: int | None = None,
-    device: str = "cpu",
 ) -> ChannelMap:
     """Build a :class:`ChannelMap` for a HuggingFace transformer.
+
+    SVD is performed in NumPy on CPU regardless of where the host model
+    lives; projection weights are detached and moved to CPU per-layer so
+    very large models (Llama-3 70B, Mistral-8x7B) never keep their full
+    weight copy resident in GPU memory.
 
     Args:
         model: A loaded HuggingFace model (``AutoModel`` / ``AutoModelForCausalLM``).
         model_name: Optional label; defaults to the config's ``_name_or_path``.
-        top_k: If set, keep only the top-K directions per layer.
-        device: Device for SVD computation (``"cpu"`` recommended; SVD on GPU
-            can be slower for large matrices and uses more memory).
+        top_k: If set, keep only the top-K directions per layer. Must be
+            positive when provided.
 
     Returns:
         A fully populated ChannelMap.
     """
+    if top_k is not None and top_k <= 0:
+        raise ValueError(f"top_k must be positive when set, got {top_k}")
     model.eval()
     family = _detect_architecture(model)
     blocks = _iter_transformer_blocks(model, family)
@@ -341,13 +401,18 @@ def map_channels(
         or getattr(cfg, "n_embd", None)
         or blocks[0].__dict__.get("hidden_size", 0)
     )
+    if d_model <= 0:
+        raise RuntimeError(
+            "Could not determine d_model from model.config; set "
+            "config.hidden_size or config.n_embd before mapping."
+        )
     name = model_name or getattr(cfg, "_name_or_path", "unknown")
 
     channel_layers: list[LayerChannels] = []
     prev_left: np.ndarray | None = None
 
     for layer_idx, block in enumerate(blocks):
-        stack = _extract_residual_projections(block, family)
+        stack = _extract_residual_projections(block, family, d_model)
         # SVD on (rows, d_model); U: (rows, k), S: (k,), Vt: (k, d_model)
         U, S, Vt = np.linalg.svd(stack, full_matrices=False)
         # We want directions in residual-stream space, which live in the

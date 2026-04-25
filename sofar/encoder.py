@@ -69,11 +69,24 @@ class LowBandEncoder(nn.Module):
         Args:
             hidden: ``(B, T, d_model)`` token embeddings.
             mask:   Optional ``(B, T)`` attention mask (1 = keep, 0 = pad).
+                Rows that are entirely zero fall back to uniform pooling
+                instead of emitting NaN from a softmax of all ``-inf``.
         """
         batch, seq_len, _ = hidden.shape
         logits = self.attention_score(hidden).squeeze(-1)  # (B, T)
         if mask is not None:
-            logits = logits.masked_fill(mask == 0, float("-inf"))
+            if mask.shape != (batch, seq_len):
+                raise ValueError(
+                    f"mask shape {tuple(mask.shape)} != hidden (B,T)="
+                    f"{(batch, seq_len)}"
+                )
+            # If a whole row is masked, fall back to "keep everything" for
+            # that row instead of producing NaN via softmax(all -inf).
+            row_has_any = mask.sum(dim=1, keepdim=True) > 0  # (B, 1)
+            safe_mask = torch.where(
+                row_has_any.expand_as(mask), mask, torch.ones_like(mask)
+            )
+            logits = logits.masked_fill(safe_mask == 0, float("-inf"))
         weights = F.softmax(logits, dim=-1).unsqueeze(-1)  # (B, T, 1)
         pooled = (hidden * weights).sum(dim=1, keepdim=True)  # (B, 1, d)
         intent = self.projection(pooled)  # (B, 1, d)
@@ -136,17 +149,21 @@ def fuse_bands(
     """Merge the three frequency bands into a single fused embedding.
 
     .. warning::
-        **STRATEGIC-TODO (research decision):** The default implementation is
-        a plain equal-weighted sum. The fusion gate is one of SOFAR's three
-        novel mechanisms; you should replace this with a principled gating
-        rule. See the research note below for tradeoffs.
+        **STRATEGIC-TODO (research decision):** When ``gate_params`` is
+        ``None`` this function falls back to a plain equal-weighted sum,
+        which is only a placeholder. The fusion mechanism is one of SOFAR's
+        three novel mechanisms; replace ``BandGate`` (or pass a custom
+        gate) with a principled rule. :class:`FrequencyLayeredEncoder`
+        instantiates and supplies a default :class:`BandGate` automatically
+        unless you pass ``use_learned_gate=False``.
 
     Args:
         low:  ``(B, T, d_model)`` LOW-band (global-intent) embedding.
         mid:  ``(B, T, d_model)`` MID-band (paragraph-coherence) embedding.
         high: ``(B, T, d_model)`` HIGH-band (token-precision) embedding.
-        gate_params: Optional :class:`BandGate` module holding learned
-            gating parameters. If None, a simple equal-weighted sum is used.
+        gate_params: Optional :class:`BandGate` (or any module with the
+            same call signature) holding learned gating parameters. If
+            ``None``, a simple equal-weighted sum is used.
 
     Returns:
         ``(B, T, d_model)`` fused embedding.
@@ -216,13 +233,16 @@ class FrequencyLayeredEncoder(nn.Module):
         self,
         d_model: int,
         mid_window: int = 128,
-        use_learned_gate: bool = False,
+        use_learned_gate: bool = True,
     ):
         super().__init__()
         self.d_model = d_model
         self.low = LowBandEncoder(d_model)
         self.mid = MidBandEncoder(d_model, window_size=mid_window)
         self.high = HighBandEncoder(d_model)
+        # Spec BR-008 calls for "learned weighted fusion"; the default
+        # matches that. Pass ``use_learned_gate=False`` to fall back to the
+        # plain-mean placeholder (useful for ablation studies).
         self.gate: BandGate | None = BandGate(d_model) if use_learned_gate else None
 
     def encode(

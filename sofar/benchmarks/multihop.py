@@ -94,7 +94,7 @@ def _score_one(
     context_length: int,
     rng: random.Random,
     *,
-    samples: int = 4,
+    samples: int = 16,
 ) -> float:
     hits = 0
     for _ in range(samples):
@@ -128,6 +128,7 @@ def run_multihop(
     patched: bool,
     model_name: str,
     seed: int,
+    samples: int = 16,
 ) -> "SuiteResult":
     from sofar.benchmarks import SuiteResult
     from sofar.benchmarks.needle import _resolve_tokenizer
@@ -140,7 +141,7 @@ def run_multihop(
 
     per_length: dict[int, float] = {}
     for length in context_lengths:
-        per_length[length] = _score_one(model, tok, length, rng)
+        per_length[length] = _score_one(model, tok, length, rng, samples=samples)
 
     return SuiteResult(
         suite="multihop",

@@ -74,7 +74,7 @@ def _score_one(
     context_length: int,
     rng: random.Random,
     *,
-    samples: int = 4,
+    samples: int = 16,
     needle_positions: tuple[int, ...] = (15, 45, 75),
 ) -> float:
     """Return accuracy (0.0-1.0) at a given context length."""
@@ -124,6 +124,7 @@ def run_needle(
     patched: bool,
     model_name: str,
     seed: int,
+    samples: int = 16,
 ) -> "SuiteResult":
     """Run the needle-in-haystack benchmark across context lengths."""
     from sofar.benchmarks import SuiteResult
@@ -136,7 +137,7 @@ def run_needle(
 
     per_length: dict[int, float] = {}
     for length in context_lengths:
-        per_length[length] = _score_one(model, tok, length, rng)
+        per_length[length] = _score_one(model, tok, length, rng, samples=samples)
 
     return SuiteResult(
         suite="needle",

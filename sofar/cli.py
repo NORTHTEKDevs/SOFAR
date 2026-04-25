@@ -37,8 +37,37 @@ def _load_model(model_name: str):
     return AutoModelForCausalLM.from_pretrained(model_name)
 
 
+def _positive_int(raw: str) -> int:
+    """argparse ``type=`` that rejects non-positive integers."""
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{raw!r} is not an integer") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(
+            f"must be a positive integer, got {value}"
+        )
+    return value
+
+
 def _parse_context_lengths(spec: str) -> list[int]:
-    return [int(x.strip()) for x in spec.split(",") if x.strip()]
+    parts = [x.strip() for x in spec.split(",") if x.strip()]
+    out: list[int] = []
+    for p in parts:
+        try:
+            n = int(p)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                f"context length {p!r} is not an integer"
+            ) from exc
+        if n <= 0:
+            raise argparse.ArgumentTypeError(
+                f"context length must be positive, got {n}"
+            )
+        out.append(n)
+    if not out:
+        raise argparse.ArgumentTypeError("at least one context length required")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +90,8 @@ def cmd_patch(args: argparse.Namespace) -> int:
     model = _load_model(args.model)
     channel_map = ChannelMap.load(args.channel_map)
     patched = sofar_patch(
-        model, channel_map, rank=args.rank, top_k_directions=args.top_k
+        model, channel_map, rank=args.rank,
+        top_k_directions=args.top_k, seed=args.seed,
     )
     out = Path(args.output) if args.output else Path(f"{_safe(args.model)}-sofar")
     out.mkdir(parents=True, exist_ok=True)
@@ -84,7 +114,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
     if args.patched and args.channel_map:
         channel_map = ChannelMap.load(args.channel_map)
-        model = sofar_patch(model, channel_map, rank=args.rank)
+        model = sofar_patch(model, channel_map, rank=args.rank, seed=args.seed)
 
     results = run_benchmark(
         model,
@@ -93,6 +123,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         patched=args.patched,
         model_name=args.model,
         seed=args.seed,
+        samples=args.samples,
     )
     out_dir = Path(args.output or "results")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -200,7 +231,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_map = sub.add_parser("map", help="Compute a model's ChannelMap via SVD.")
     p_map.add_argument("model", help="HuggingFace model name or local path.")
     p_map.add_argument("--output", help="Output ChannelMap JSON path.")
-    p_map.add_argument("--top-k", type=int, default=None,
+    p_map.add_argument("--top-k", type=_positive_int, default=None,
                        help="Keep only the top-K directions per layer.")
     p_map.set_defaults(func=cmd_map)
 
@@ -209,9 +240,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("model", help="Base HuggingFace model.")
     p_patch.add_argument("channel_map", help="ChannelMap JSON path.")
     p_patch.add_argument("--output", help="Output directory for patched model.")
-    p_patch.add_argument("--rank", type=int, default=8, help="LoRA rank.")
-    p_patch.add_argument("--top-k", type=int, default=4,
+    p_patch.add_argument("--rank", type=_positive_int, default=8,
+                         help="LoRA rank.")
+    p_patch.add_argument("--top-k", type=_positive_int, default=4,
                          help="Number of top directions to feed adapter.")
+    p_patch.add_argument("--seed", type=int, default=None,
+                         help="Seed torch RNG for deterministic LoRA init.")
     p_patch.set_defaults(func=cmd_patch)
 
     # bench
@@ -225,8 +259,11 @@ def _build_parser() -> argparse.ArgumentParser:
                          help="Comma-separated suite names.")
     p_bench.add_argument("--context-lengths", default="4096,16384",
                          help="Comma-separated token budgets.")
-    p_bench.add_argument("--rank", type=int, default=8)
+    p_bench.add_argument("--rank", type=_positive_int, default=8)
     p_bench.add_argument("--seed", type=int, default=0)
+    p_bench.add_argument("--samples", type=_positive_int, default=None,
+                         help="Samples per needle/multihop config "
+                              "(defaults to 16; bump to 32+ for publishable runs).")
     p_bench.add_argument("--output", default="results",
                          help="Output directory for result JSON.")
     p_bench.set_defaults(func=cmd_bench)

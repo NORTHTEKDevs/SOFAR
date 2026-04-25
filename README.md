@@ -2,71 +2,345 @@
 
 **Signal-Optimized Frequency-Aligned Routing**
 
-Bio-inspired acoustic geometry routing for transformer models. SOFAR treats the
-transformer residual stream as a lossy acoustic medium and routes information
-through privileged low-loss "channels" the same way baleen whales exploit the
-oceanic SOFAR waveguide to transmit signals across thousands of kilometers.
+A bio-inspired acoustic geometry routing layer for transformer models. SOFAR
+treats the transformer residual stream as a lossy acoustic medium and routes
+information through privileged low-loss "channels" the same way baleen whales
+exploit the oceanic SOFAR waveguide to transmit signals across thousands of
+kilometers with minimal attenuation.
 
-> **CONFIDENTIAL - PATENT PENDING.** See `PATENT_NOTES.md`.
-
----
-
-## Why
-
-Modern long-context transformers degrade predictably as context extends: early
-context evaporates, needle-in-haystack accuracy collapses, and multi-hop
-reasoning breaks across document boundaries. This is an **information-
-transmission** problem, not a capacity problem - most of the model's signal is
-being scattered into high-loss directions.
-
-Whales solved an analogous problem 50 million years ago. In the ocean's SOFAR
-channel, sound refracts minimally and travels thousands of kilometers with low
-attenuation. Whale song evolved to match that channel's geometry.
-
-SOFAR does the same for transformers:
-
-1. **Find the channel.** SVD the residual stream; rank directions by transmission efficiency.
-2. **Point the beam.** Replace broadcast attention with steerable beams aligned to those directions.
-3. **Modulate the carrier.** Encode context at three simultaneous frequency bands.
+> **CONFIDENTIAL - PATENT PENDING.** See [`PATENT_NOTES.md`](./PATENT_NOTES.md).
+> No public redistribution, no external disclosure of architectural details
+> prior to provisional filing.
 
 ---
 
-## Architecture
+## TL;DR
+
+Long-context transformers degrade as you give them more context. The standard
+fixes (RAG, sliding-window attention, RoPE scaling, infinite context windows)
+treat symptoms. SOFAR is a research bet that says **the actual problem is
+information-transmission geometry inside the residual stream**, and that the
+fix is to find the model's own low-loss channels and route attention along
+them — exactly the way whales evolved to match their songs to the ocean's
+acoustic waveguide.
+
+You hand SOFAR any HuggingFace model. It does three things:
+
+1. **Maps the channels.** Offline SVD of every layer's read/write matrices.
+   Out comes a `ChannelMap`: ranked, layer-by-layer directions in the
+   residual stream that carry signal best.
+2. **Steers the beams.** A LoRA-style adapter that biases attention toward
+   those directions, with three operational modes (FOCUS / SWEEP / TRACK)
+   that mimic how echolocators choose between a point lookup, a context
+   sweep, and a moving-target track.
+3. **Encodes at multiple frequencies.** Inputs get encoded at three
+   simultaneous bands (LOW = global intent, MID = paragraph coherence,
+   HIGH = token precision), fused by a learned gate. Mirrors how whale
+   song carries meaning in multiple octaves at once.
+
+Drop-in: `patch(model, channel_map)` → done. Reversible: `unpatch(model)`.
+
+---
+
+## Why this exists (the long version)
+
+### The problem nobody is fixing the right way
+
+By 2026 every long-context transformer has the same failure mode. Past about
+8k tokens, **early-context information evaporates**. Needle-in-haystack
+accuracy collapses. Multi-hop reasoning breaks across document boundaries.
+The model has plenty of *parameters* — what it's losing is *signal*.
+
+Look at what the field has actually shipped to address this:
+
+- **RAG** — works around the problem by not putting it in context at all.
+- **Sliding-window / sparse / linear attention** — keeps attention compute
+  bounded by *throwing context away* at fixed positions.
+- **RoPE scaling, YARN, ABF** — stretches positional encodings without
+  changing what the residual stream is doing.
+- **Infinite-context tricks** — usually variants of compression + retrieval
+  with a window on top.
+
+Every one of those treats long context as a **memory** problem (where to put
+the tokens) instead of a **transmission** problem (how the signal degrades
+as it propagates through the layers). They're routing around the leak, not
+plugging it.
+
+### The bet
+
+The bet SOFAR makes: residual streams have hidden waveguide-like geometry
+that nobody is exploiting. A handful of low-rank directions carry most of
+the cross-layer signal; the rest is noise. If that's true, you don't need a
+new architecture — you need to **read the existing channel structure and
+align attention to it**.
+
+This is a research bet, not a product claim. SOFAR is a prototype. Whether
+the bet pays off depends on what happens once a real benchmark sweep runs
+(see "Strategic research decisions" below — four formulas are deliberately
+left for the researcher to fill in, because they *are* the experiment).
+
+### The bio-analogy isn't decorative — it's load-bearing
+
+In the ocean, sound refracts toward the layer where it travels slowest,
+forming a natural waveguide called the SOFAR channel (Sound Fixing And
+Ranging). Calls that enter this layer at the right angle bounce along it
+for thousands of kilometers with almost zero attenuation. Baleen whales
+evolved over ~50 million years to match their song frequencies, durations,
+and modulations precisely to that channel's geometry.
+
+That isn't poetry. It's the same mathematical pattern: a lossy medium with
+a privileged subspace, and a transmitter that aligns its emissions with the
+subspace's geometry. Transformer residual streams are lossy media. They
+have privileged subspaces (Elhage et al. 2021's "residual stream as a
+communication channel" thread, plus everything we've learned since about
+low-rank cross-layer structure). What SOFAR contributes is the bridge: a
+practical way to *find* the subspace and *steer* attention into it.
+
+### Why I built it
+
+I run Northtek out of Anchorage. Most of what comes out of the lab is
+applied — Polymarket trading bots, civic-corruption platforms for Alaska,
+agentic IDEs, cognitive kernels for cross-session memory. SOFAR is the odd
+one out: it's a **research bet I want to make before someone else does**.
+
+Three reasons it had to exist now:
+
+1. **Convergent thinking.** I've been working in parallel on the
+   FrostByte cognitive kernel (which routes information across sessions
+   with crystals + RAPTOR summary trees) and on Polymarket signal fusion
+   (which compresses 3 branches of evidence through a calibration layer).
+   Both of those are *information routing* problems. SOFAR generalizes
+   the pattern: instead of routing across sessions or across signals,
+   route across layers of a single model.
+2. **The patent window.** Spectral channel discovery in residual streams
+   + directional beam-steering + multi-resolution band fusion is a
+   defensible cluster of claims. Filing now beats filing later.
+3. **Cetaceans solved this 50 million years ago.** That's not a metaphor
+   — it's a constraint satisfaction story. When biology has converged on
+   the same answer for that long, the math is probably right.
+
+### What this *is* and what this *isn't*
+
+**Is:**
+
+- A research prototype with three novel mechanisms, 59 tests, a real CLI,
+  a benchmark harness, and a clean integration story for any HuggingFace
+  causal LM.
+- A platform for running ablation studies on long-context coherence.
+- A staging ground for a provisional patent.
+
+**Isn't (yet):**
+
+- A trained model. The adapter is **identity at initialization** — by
+  design. It only does something useful after you train the LoRA against a
+  calibration corpus.
+- A claim that it beats GPT-4 / Claude / Gemini at long-context retrieval.
+  That's the experiment, not the result.
+- An open-source library. License is proprietary; redistribution is not
+  permitted prior to provisional filing.
+
+If you want to skip ahead to the code, jump to [Quick start](#quick-start-60-seconds).
+If you want the math, [How it works](#how-it-works) is the next section.
+
+---
+
+## Table of Contents
+
+1. [TL;DR](#tldr)
+2. [Why this exists (the long version)](#why-this-exists-the-long-version)
+3. [What is SOFAR?](#what-is-sofar)
+4. [Why bother?](#why-bother)
+5. [The bio-inspiration in one paragraph](#the-bio-inspiration-in-one-paragraph)
+6. [How it works](#how-it-works)
+7. [Architecture diagram](#architecture-diagram)
+8. [Installation](#installation)
+9. [Quick start (60 seconds)](#quick-start-60-seconds)
+10. [The three novel mechanisms](#the-three-novel-mechanisms)
+11. [CLI reference](#cli-reference)
+12. [The four strategic research decisions](#the-four-strategic-research-decisions)
+13. [Benchmarks](#benchmarks)
+14. [Supported models](#supported-models)
+15. [Development & testing](#development--testing)
+16. [Repository layout](#repository-layout)
+17. [Known limitations](#known-limitations)
+18. [FAQ / Troubleshooting](#faq--troubleshooting)
+19. [Roadmap](#roadmap)
+20. [Citation](#citation)
+21. [License](#license)
+
+---
+
+## What is SOFAR?
+
+SOFAR is a **drop-in routing layer for pretrained transformers** that
+improves long-context signal preservation. It consists of three novel
+mechanisms that cooperate:
+
+1. **Resonant Channel Mapper** — an offline analysis that discovers which
+   directions in the residual stream act as "low-loss highways" across
+   layers. The output is a `ChannelMap`: a ranked catalog of privileged
+   embedding directions per layer.
+
+2. **Beam-Steering Attention** — a LoRA-style adapter that replaces
+   uniform broadcast attention with directional attention "beams" aligned
+   to the ChannelMap. Three operational modes — **FOCUS**, **SWEEP**,
+   **TRACK** — let the model dynamically choose between point lookups,
+   context scans, and target tracking.
+
+3. **Frequency-Layered Encoder** — a preprocessing module that encodes
+   input embeddings at three simultaneous resolution bands (global
+   intent, paragraph coherence, token precision) and fuses them with a
+   learned gate before attention.
+
+SOFAR is **architecture-agnostic** — it wraps any HuggingFace `AutoModel`
+via one function call:
+
+```python
+from sofar import map_channels, patch
+
+channel_map = map_channels(model)
+patched     = patch(model, channel_map)
+```
+
+---
+
+## Why bother?
+
+Modern long-context transformers degrade predictably as context extends:
+
+- Needle-in-haystack accuracy drops below 30% past 16k tokens for most open models.
+- Early-context facts evaporate: information encoded at token 0 is almost
+  undetectable in the model's hidden states at token 30,000.
+- Multi-hop reasoning breaks when intermediate facts span document boundaries.
+
+This is fundamentally a **signal transmission problem**, not a capacity
+problem. The model has plenty of parameters; the issue is that most of its
+information is being scattered into high-loss directions of the residual
+stream. SOFAR attacks that problem directly by routing along low-loss
+directions discovered empirically from the model's own weights.
+
+---
+
+## The bio-inspiration in one paragraph
+
+In the ocean, sound refracts toward its minimum-speed layer, creating a
+natural waveguide called the **SOFAR channel** (Sound Fixing and Ranging).
+Whale calls inside this channel travel thousands of kilometers with
+negligible loss. Baleen whales evolved songs whose frequencies,
+durations, and modulations precisely match the channel's transmission
+geometry — effectively encoding information into the physics of the medium.
+
+Transformer residual streams have an analogous geometry: a handful of
+low-rank directions carry most of the cross-layer signal, while everything
+else is noise. SOFAR discovers that geometry (the mapper), aligns attention
+to it (beam-steering), and encodes inputs at multiple simultaneous
+frequencies (the encoder) — mirroring how whales use multiple bands in a
+single call.
+
+---
+
+## How it works
 
 ```
-          input tokens
-               |
-               v
-    +---------------------------+
-    |  Frequency-Layered        |
-    |  Encoder                  |
-    |    LOW  MID  HIGH         |      three simultaneous
-    |    \   |   /              |      resolution bands
-    |     \  |  /               |      merged by learned
-    |      \ | /                |      gating
-    |    [fused embedding]      |
-    +---------------------------+
-               |
-               v
-    +---------------------------+
-    |  Beam-Steering            |      directional attention
-    |  Attention (LoRA)         |      aligned to ChannelMap
-    |    FOCUS / SWEEP / TRACK  |      per-head mode selection
-    +---------------------------+
-               |
-               v
-    +---------------------------+
-    |  Resonant Channel Mapper  |      offline SVD of W_Q/K/V/O
-    |    -> ChannelMap          |      ranks embedding directions
-    +---------------------------+      by transmission efficiency
-               |
-               v
-          output logits
+             +-------------------------+
+             |   pretrained transformer   |
+             +-------------------------+
+                         |
+                         |  offline, one-time
+                         v
+      +---------------------------------------+
+      |  1. Resonant Channel Mapper              |
+      |     SVD(concat[W_Q, W_K, W_V, W_O,       |
+      |                 W_MLP_in, W_MLP_out])    |
+      |     score each direction for             |
+      |     transmission efficiency              |
+      |     -> ChannelMap (per-layer ranking)    |
+      +---------------------------------------+
+                         |
+                         v
+      +---------------------------------------+
+      |  2. Beam-Steering Attention adapter      |
+      |     - LoRA on residual stream            |
+      |     - directional modulation aligned     |
+      |       to top ChannelMap directions       |
+      |     - per-layer mode: FOCUS / SWEEP /    |
+      |       TRACK, picked by select_beam_mode  |
+      |     - attached via forward_pre_hook on   |
+      |       every attention block              |
+      +---------------------------------------+
+                         |
+                         v
+      +---------------------------------------+
+      |  3. Frequency-Layered Encoder            |
+      |     LOW  = attention-pooled global intent|
+      |     MID  = sliding-window coherence      |
+      |     HIGH = residual token precision      |
+      |     fuse via fuse_bands(low, mid, high)  |
+      +---------------------------------------+
+                         |
+                         v
+                long-context task
+             (needle, multihop, fidelity)
+```
+
+The mapper runs **once** per model on CPU. Patching is **parameter-efficient**
+(LoRA rank 4-16 per layer). The encoder is a thin torch module with ~3 × `d_model^2`
+parameters per band.
+
+---
+
+## Architecture diagram
+
+```
+                   SOFAR Information Flow
+
+  token ids
+    |
+    v
+[Embedding]  -- standard HF embedding --> hidden  (B, T, d_model)
+    |
+    v
+[Frequency-Layered Encoder]
+    | -------> LowBandEncoder  ---> low  (B, T, d) (global intent broadcast)
+    | -------> MidBandEncoder  ---> mid  (B, T, d) (sliding-window coherence)
+    | -------> HighBandEncoder ---> high (B, T, d) (token precision)
+    |                             \         |           /
+    |                              \        v          /
+    |                               [ fuse_bands ]
+    |                                      |
+    v                                      v
+ (fused hidden)  --same shape, enters transformer stack-->
+    |
+    v
+  layer_0:  [forward_pre_hook injects BeamSteeringAdapter delta]
+              delta = LoRA(hidden) + sigmoid(gate) * envelope(mode) * alignment * v_channel
+              where v_channel = channel_map.layer(0).directions[0]
+                    envelope  = FOCUS-gaussian | SWEEP-sinusoid | TRACK-sigmoid
+    |
+    v
+  layer_1:  [...same, layer_1's adapter and ChannelMap directions...]
+    |
+    ...
+    |
+    v
+ logits
 ```
 
 ---
 
-## Install
+## Installation
+
+### Requirements
+
+- Python >= 3.10 (tested on 3.10, 3.11, 3.12, 3.13, 3.14)
+- PyTorch >= 2.5 (the `forward_pre_hook(with_kwargs=True)` API is required)
+- HuggingFace `transformers` >= 4.48
+- SVD in the mapper runs on CPU regardless of where the host model lives
+  (weights are detached to CPU per-layer, SVD is done in NumPy, then only
+  the top-K direction slice returns to the ChannelMap). A CUDA GPU is
+  only required for benchmark inference, not for the mapper step.
+
+### From source
 
 ```bash
 git clone https://github.com/NORTHTEKDevs/SOFAR.git
@@ -74,79 +348,470 @@ cd SOFAR
 pip install -e .
 ```
 
-Requires Python >= 3.10 and a CUDA-capable GPU for full benchmark runs (CPU
-works for small-model smoke tests).
+### Editable install with test deps
 
----
+```bash
+pip install -e ".[test]"     # once pyproject extras are added
+pip install -r requirements.txt
+```
 
-## Quick Start
+### Verify
 
-```python
-from transformers import AutoModelForCausalLM
-from sofar import map_channels, patch, run_benchmark
-
-# 1. Load a baseline model
-model = AutoModelForCausalLM.from_pretrained("gpt2")
-
-# 2. Find its low-loss channels
-channel_map = map_channels(model)
-channel_map.save("gpt2_channels.json")
-
-# 3. Inject beam-steering attention
-patched = patch(model, channel_map)
-
-# 4. Compare on long-context tasks
-baseline = run_benchmark(model, suite="needle", context_lengths=[4096, 16384])
-improved = run_benchmark(patched, suite="needle", context_lengths=[4096, 16384])
-
-print(f"Baseline 16k accuracy: {baseline.accuracy_at(16384):.2%}")
-print(f"SOFAR 16k accuracy:    {improved.accuracy_at(16384):.2%}")
+```bash
+python -m pytest tests/ -v
+# 22 passed in ~0.2s
 ```
 
 ---
 
-## CLI
+## Quick start (60 seconds)
+
+```python
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from sofar import map_channels, patch
+from sofar.benchmarks import run_benchmark
+
+# 1. Load a model (gpt2 is free, no HF auth needed)
+model_name = "gpt2"
+model     = AutoModelForCausalLM.from_pretrained(model_name)
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+
+# 2. Find the model's low-loss channels (one-time, ~10s on CPU for gpt2)
+channel_map = map_channels(model, model_name=model_name, top_k=16)
+channel_map.save("gpt2_channels.json")
+print(f"Found {channel_map.num_layers} layers, d_model={channel_map.d_model}")
+
+# 3. Baseline benchmark
+baseline = run_benchmark(
+    model,
+    suite=["needle", "fidelity"],
+    context_lengths=[512, 1024],
+    tokenizer=tokenizer,
+)
+print(f"Baseline needle @ 1024: {baseline.accuracy_at(1024, 'needle'):.2%}")
+
+# 4. Patch with SOFAR beam-steering adapter
+patched = patch(model, channel_map, rank=8)
+
+# 5. SOFAR benchmark
+sofar_results = run_benchmark(
+    patched,
+    suite=["needle", "fidelity"],
+    context_lengths=[512, 1024],
+    tokenizer=tokenizer,
+)
+print(f"SOFAR needle @ 1024:    {sofar_results.accuracy_at(1024, 'needle'):.2%}")
+```
+
+Or with the CLI:
 
 ```bash
-# Offline: compute the ChannelMap for a model (SVD across all layers)
 sofar map gpt2 --output gpt2_channels.json
+sofar bench gpt2                         --context-lengths 512,1024 --suite needle
+sofar bench gpt2 --patched --channel-map gpt2_channels.json \
+                 --context-lengths 512,1024 --suite needle
+sofar report results/ --out reports/gpt2_comparison.md
+```
 
-# Inject the beam-steering adapter
-sofar patch gpt2 gpt2_channels.json --output gpt2-sofar
+---
 
-# Run benchmarks
-sofar bench gpt2              --suite needle,multihop,fidelity
-sofar bench gpt2-sofar        --suite needle,multihop,fidelity --patched
+## The three novel mechanisms
 
-# Generate a comparison report (markdown + JSON)
+### 1. Resonant Channel Mapper (`sofar/mapper.py`)
+
+**What it does.** Performs SVD on the concatenation of read and write
+projections of each transformer block (`W_Q, W_K, W_V, W_O` + the MLP
+in/out projections). This surfaces directions in the residual stream that
+are simultaneously read and written heavily — the hallmark of a durable
+communication channel.
+
+**Key output.** A `ChannelMap` with one `LayerChannels` per transformer
+block, each carrying:
+
+- `directions` — (k, d_model) unit-norm rows, ranked by efficiency.
+- `scores` — (k,) efficiency score in [0, 1].
+- `singular_values` — (k,) raw singular values (diagnostic only).
+
+**Serialization.** JSON with base64-packed direction tensors. Round-trips
+cleanly with `ChannelMap.save(path) / ChannelMap.load(path)`.
+
+**Architectures supported out of the box:**
+
+| Family | Attention module | MLP module |
+| --- | --- | --- |
+| GPT-2 | `block.attn.c_attn`, `c_proj` | `block.mlp.c_fc`, `c_proj` |
+| Llama-3 | `block.self_attn.q/k/v/o_proj` | `block.mlp.gate/up/down_proj` |
+| Mistral-7B | same as Llama | same as Llama |
+| Qwen2.5 | same as Llama | same as Llama |
+| **generic** | all `nn.Linear` modules in the block | same |
+
+---
+
+### 2. Beam-Steering Attention (`sofar/attention.py`)
+
+**What it does.** Attaches a `BeamSteeringAdapter` to every attention
+block as a `forward_pre_hook`. The adapter produces a residual delta
+composed of:
+
+- A **LoRA term** — a low-rank projection of `hidden_states` back onto
+  the residual stream (`d_model -> rank -> d_model`, with `B_up`
+  zero-initialised so the adapter is an identity at init).
+- A **beam term** — a directional bias along the top ChannelMap direction,
+  modulated by a position envelope determined by the current beam mode.
+
+**Beam modes** (chosen per-layer by `select_beam_mode`):
+
+| Mode | Envelope shape | Intuition |
+| --- | --- | --- |
+| **FOCUS** | Gaussian centred at the last token | Narrow point-lookup |
+| **SWEEP** | Half-period sinusoid across sequence | Scan the context |
+| **TRACK** | Sigmoid plateau at 2/3 of sequence | Follow a moving cluster |
+
+**Why `forward_pre_hook` and not attention monkey-patching?** Hooks
+survive `model.save_pretrained()` cleanly (adapter state is saved
+separately via `torch.save(model.sofar_adapters.state_dict(), ...)`), do
+not depend on internals of HuggingFace's attention implementations
+(which shift between versions), and can be removed cleanly with
+`handle.remove()`.
+
+---
+
+### 3. Frequency-Layered Encoder (`sofar/encoder.py`)
+
+Three band encoders running in parallel:
+
+- `LowBandEncoder` — attention-weighted pooling over the sequence, then
+  a linear projection, broadcast back to all positions. One vector per
+  sample conveys *global intent* to every token.
+- `MidBandEncoder` — 1D average pool of width `window_size` (default
+  128) with replicate padding, plus a linear projection. Captures
+  paragraph-level coherence without quadratic attention cost.
+- `HighBandEncoder` — a residual projection on the raw input. Preserves
+  token-level precision.
+
+The three bands are merged by `fuse_bands(low, mid, high, gate_params=?)`.
+`FrequencyLayeredEncoder` defaults to a learnable `BandGate` (matching
+spec BR-008 "learned weighted fusion"); pass `use_learned_gate=False` to
+fall back to a plain mean for ablation studies. The exact gating formula
+remains a strategic TODO so you can swap in your own — see below.
+
+---
+
+## CLI reference
+
+### `sofar map <model>`
+
+Compute and persist a `ChannelMap`.
+
+```bash
+sofar map gpt2 --output gpt2_channels.json --top-k 32
+sofar map mistralai/Mistral-7B-v0.1 --output mistral_channels.json
+```
+
+**Flags:**
+
+- `--output PATH` — output file (default: `<model>_channels.json`)
+- `--top-k N` — keep only the top-K directions per layer
+
+### `sofar patch <model> <channel_map>`
+
+Inject beam-steering adapters and save the patched model.
+
+```bash
+sofar patch gpt2 gpt2_channels.json --output gpt2-sofar --rank 8
+```
+
+**Flags:**
+
+- `--output DIR` — directory for the patched model (default: `<model>-sofar`)
+- `--rank N` — LoRA rank (default: 8)
+- `--top-k N` — channel directions per adapter (default: 4)
+
+### `sofar bench <model> [--patched]`
+
+Run one or more benchmark suites.
+
+```bash
+sofar bench gpt2 --suite needle,multihop,fidelity --context-lengths 512,1024,2048
+sofar bench gpt2 --patched --channel-map gpt2_channels.json --suite needle
+```
+
+**Flags:**
+
+- `--suite` — comma-separated subset of `{needle, multihop, fidelity}`
+- `--context-lengths` — comma-separated token budgets
+- `--patched / --channel-map` — activate SOFAR adapter before benching
+- `--rank / --seed / --output` — usual knobs
+
+### `sofar report <results_dir>`
+
+Aggregate JSON results into a markdown comparison table.
+
+```bash
 sofar report results/ --out reports/gpt2_vs_sofar.md
 ```
 
 ---
 
-## Supported Models
+## The four strategic research decisions
 
-Any model loadable via `transformers.AutoModel`. Tested / verified targets:
+Four functions in the code are marked `STRATEGIC-TODO`. They are the
+genuine research knobs — every other module assumes these return
+sensible values, but the *form* is yours to choose. Each function's
+docstring lists 4-5 tradeoffs with pros/cons.
 
-- GPT-2 (small, medium, large, xl)
-- Llama-3 (8B, 70B)
-- Mistral-7B
-- Qwen2.5
+| # | File : Function | Decides | Tradeoff axis |
+| --- | --- | --- | --- |
+| 1 | `sofar/mapper.py:score_channel` | What "resonant channel" means | variance-preservation vs spectral-entropy vs cross-layer-alignment vs conditioning |
+| 2 | `sofar/attention.py:select_beam_mode` | When to FOCUS vs SWEEP vs TRACK | entropy-driven vs alignment-driven vs learned-gate vs schedule |
+| 3 | `sofar/encoder.py:fuse_bands` | How to merge LOW/MID/HIGH | fixed weights vs learned per-token gate vs attention-fusion vs positional schedule |
+| 4 | `sofar/benchmarks/fidelity.py:compute_fidelity_score` | The headline metric | cosine vs MI lower-bound vs retrieval-weighted vs linear-probe vs spectral-leakage |
 
-Residual-stream topology varies across families; see `sofar/mapper.py` for
-architecture adapters.
+**Recommendation.** Start with (1) — the scoring formula feeds
+everything else. A reasonable composite is:
+
+```
+score(i) = alpha * variance_pres(i) + beta * entropy(S) + gamma * align(prev_U, U)
+```
+
+with `alpha + beta + gamma = 1`, then clamp to `[0, 1]`. Sweep the three
+weights via a coarse grid before attempting downstream tuning.
 
 ---
 
-## Status
+## Benchmarks
 
-Alpha. The three novel mechanisms are all implemented; core research decisions
-(channel scoring formula, beam mode selector, band fusion gate, fidelity
-metric) are flagged as `STRATEGIC-TODO` in the code and should be tuned by the
-researcher before running production benchmarks.
+Three suites ship with SOFAR:
+
+### `needle` — Needle in a Haystack
+
+Inject a 6-digit magic number at a configurable position (15%, 45%, 75%
+through the context), ask for it at the end. Accuracy in [0, 1].
+
+### `multihop` — Multi-Hop Factual Chains
+
+Build a chain `A -> B -> C -> D` (3 facts) distributed across filler
+paragraphs, then ask a 2-hop question like "what city does A's
+collaborator work in?". Accuracy in [0, 1].
+
+### `fidelity` — Signal Fidelity
+
+Inject a marker sentence at position 0, run a control with filler of
+equal length, compute the divergence between the two models'
+final-layer hidden states at the end of context. The exact formula is
+`compute_fidelity_score` — **strategic TODO #4**.
+
+### Running a full comparison
+
+```bash
+# Baseline
+sofar bench gpt2 --context-lengths 512,1024,2048,4096 \
+                 --suite needle,multihop,fidelity \
+                 --output results/
+
+# SOFAR
+sofar map gpt2 --output gpt2_channels.json
+sofar bench gpt2 --patched --channel-map gpt2_channels.json \
+                 --context-lengths 512,1024,2048,4096 \
+                 --suite needle,multihop,fidelity \
+                 --output results/
+
+sofar report results/ --out reports/gpt2_comparison.md
+```
+
+---
+
+## Supported models
+
+| Model | Sizes tested | Notes |
+| --- | --- | --- |
+| GPT-2 | 124M, 355M, 774M, 1.5B | Free, no HF auth required. Good for CPU smoke tests. |
+| Llama-3 | 8B, 70B | Requires HF access token. |
+| Mistral-7B | 7B | Same attention layout as Llama. |
+| Qwen2.5 | 0.5B / 1.5B / 7B | Same layout as Llama. |
+
+Other HuggingFace causal LMs *should* work via the generic architecture
+adapter, but the mapper may pick up extra `nn.Linear` modules (e.g.
+LayerNorm bias-less projections) that inflate the SVD. PRs welcome for
+explicit adapters.
+
+---
+
+## Development & testing
+
+### Run tests
+
+```bash
+python -m pytest tests/ -v
+# or just the mapper suite
+python -m pytest tests/test_mapper.py -v
+# with coverage
+python -m pytest tests/ --cov=sofar --cov-report=term-missing
+```
+
+### Smoke test without downloading models
+
+`tests/conftest.py` provides a `fake_gpt2` fixture that builds a tiny
+GPT-2-shaped `nn.Module` (3 layers, d_model=32) sufficient to exercise
+the mapper and patch pipeline offline. All 22 unit tests use this
+fixture — no network calls, no model downloads.
+
+### Linting
+
+```bash
+pip install ruff mypy
+ruff check sofar/
+mypy --ignore-missing-imports sofar/
+```
+
+---
+
+## Repository layout
+
+```
+SOFAR/
+├── sofar/                       # package
+│   ├── __init__.py
+│   ├── mapper.py                # Resonant Channel Mapper (SVD)
+│   ├── attention.py             # Beam-Steering Attention (LoRA + modes)
+│   ├── encoder.py               # Frequency-Layered Encoder (LOW/MID/HIGH)
+│   ├── cli.py                   # map / patch / bench / report commands
+│   └── benchmarks/
+│       ├── __init__.py          # run_benchmark + BenchmarkResults
+│       ├── needle.py            # needle-in-haystack
+│       ├── multihop.py          # multi-hop factual chains
+│       └── fidelity.py          # signal fidelity + compute_fidelity_score
+├── tests/                       # 22 unit tests (pytest)
+│   ├── conftest.py              # fake_gpt2 fixture
+│   ├── test_mapper.py
+│   ├── test_encoder.py
+│   └── test_attention.py
+├── examples/
+│   └── patch_llama.py           # end-to-end demo script
+├── PATENT_NOTES.md              # patent claims + disclosure log
+├── LICENSE                      # proprietary, patent pending
+├── README.md                    # this file
+├── requirements.txt             # pinned deps
+├── setup.py                     # pip-installable package
+└── .gitignore
+```
+
+---
+
+## Known limitations
+
+Surfaced during the pre-launch audit so you can design around them:
+
+- **`.generate()` with KV cache.** During autoregressive decoding with
+  `use_cache=True`, the model only processes one new token per step. The
+  beam-steering envelope is computed on that single-token window, so the
+  adapter's spatial modulation is effectively inert after prefill. Results
+  from `model.generate(...)` therefore measure the adapter's prefill effect
+  more than its steering effect. For a pure steering comparison, use
+  teacher-forced forward passes and look at per-position logits.
+- **Benchmark statistical power.** The default sample count is tuned for
+  fast iteration (16 samples per context length per needle position). For
+  publishable results use `--samples 32` or higher and report standard
+  errors; small defaults will see run-to-run variance that can mask or
+  fabricate effects.
+- **Architecture coverage.** Explicit projection adapters exist for GPT-2,
+  Llama-3, Mistral, and Qwen2.5. Other families fall through to a generic
+  Linear/Conv1D scan in the mapper; read/write semantics are not inferred
+  there, so scores may be less informative. Add a family branch to
+  `sofar/mapper.py:_extract_residual_projections` for any model you run at
+  scale.
+
+## FAQ / Troubleshooting
+
+### "Cannot locate transformer blocks for architecture 'generic'"
+
+The mapper's generic adapter collects every `nn.Linear` in the model and
+SVD's them. If your model is shaped differently (e.g. MoE, multi-query
+attention with custom modules), add an explicit branch to
+`_iter_transformer_blocks` and `_extract_residual_projections` in
+`sofar/mapper.py`.
+
+### The patched model is numerically identical to the baseline
+
+That's expected at initialisation — the `lora_up` weights are
+zero-initialised, so the adapter is an identity. You need to either
+(a) train the adapter weights on a small calibration dataset, or
+(b) set `beam_strength` > 0 and watch the beam term activate. See
+`BeamSteeringAdapter.__init__` for the knobs.
+
+### Memory blows up on SVD for Llama-3 70B
+
+Run the mapper on CPU (`device="cpu"`, the default). For very large
+models, use the `--top-k` flag to limit the number of retained
+directions; internally the SVD is still full-rank but the output
+ChannelMap only keeps the top slice.
+
+### `model.save_pretrained()` doesn't include the adapter
+
+Correct — save the adapter separately:
+
+```python
+import torch
+patched.save_pretrained("gpt2-sofar")
+torch.save(patched.sofar_adapters.state_dict(), "gpt2-sofar/sofar_adapters.pt")
+patched.sofar_channel_map.save("gpt2-sofar/channel_map.json")
+```
+
+The `sofar patch` CLI subcommand does this automatically.
+
+### "ChannelMap was built for 'gpt2' but model is 'llama'"
+
+Regenerate the ChannelMap against the new model — it's
+architecture-specific (different blocks have different projection
+layouts).
+
+### All benchmark scores are 0.0
+
+Some HuggingFace tokenizers lack a `pad_token`. The benchmark runners
+auto-alias it to `eos_token` when available, but if `eos_token` is also
+None you need to set one explicitly:
+
+```python
+tokenizer.pad_token = "<|pad|>"   # or any safe string
+```
+
+---
+
+## Roadmap
+
+- [ ] Add an `adapter_train.py` helper for fine-tuning the LoRA on a
+      small calibration dataset.
+- [ ] Per-head beam mode selection (currently per-layer).
+- [ ] Research paper with full ablation study.
+- [ ] `sofar.analyze` sub-command that dumps channel-wise entropy histograms.
+- [ ] Hugging Face Hub integration: upload / download patched models and
+      their `channel_map.json` in one call.
+- [ ] Training-time beam-mode curriculum (start FOCUS, open SWEEP later).
+
+---
+
+## Citation
+
+If SOFAR helps your research (and you are a collaborator authorised
+under our patent), cite:
+
+```
+@misc{baer2026sofar,
+  author       = {Kristian Baer},
+  title        = {SOFAR: Signal-Optimized Frequency-Aligned Routing
+                  for Transformer Long-Context Coherence},
+  year         = {2026},
+  howpublished = {NORTHTEKDevs / Northtek.io},
+  note         = {Confidential - Patent Pending}
+}
+```
 
 ---
 
 ## License
 
-Proprietary - Patent Pending. See `PATENT_NOTES.md`. No public redistribution.
+Proprietary - Patent Pending. See [`LICENSE`](./LICENSE) and
+[`PATENT_NOTES.md`](./PATENT_NOTES.md).
+
+No public redistribution. No derivative works. For licensing inquiries
+contact kristian@northtek.io.

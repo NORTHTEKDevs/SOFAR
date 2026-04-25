@@ -25,13 +25,11 @@ integrate into an arbitrary HuggingFace model.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from enum import Enum
 
 import numpy as np
 import torch
 from torch import nn
-import torch.nn.functional as F
 
 from sofar.mapper import ChannelMap
 
@@ -59,7 +57,6 @@ def select_beam_mode(
     channel_direction: torch.Tensor,
     layer_idx: int,
     num_layers: int,
-    prev_attention_entropy: float | None = None,
 ) -> BeamMode:
     """Pick the beam mode for the current layer given runtime signals.
 
@@ -76,17 +73,16 @@ def select_beam_mode(
             this layer - rows of ``channel_map.layer(idx).directions``.
         layer_idx: Zero-indexed layer position.
         num_layers: Total number of transformer blocks.
-        prev_attention_entropy: Optional scalar entropy of the previous
-            layer's attention distribution, if recorded.
 
     Returns:
         A :class:`BeamMode`.
 
     Research note - tradeoffs to consider:
 
-    - **Entropy-driven** (``prev_attention_entropy`` high -> SWEEP, low ->
-      FOCUS, moderate -> TRACK): attention's own uncertainty signals whether
-      it needs a wide search or a narrow lookup. Closed-form, no extra params.
+    - **Entropy-driven** (measure attention entropy via a one-time probe;
+      high -> SWEEP, low -> FOCUS, moderate -> TRACK): attention's own
+      uncertainty signals whether it needs a wide search or a narrow lookup.
+      Closed-form, no extra params.
     - **Alignment-driven** (project hidden state onto ``channel_direction``;
       high alignment -> TRACK, low -> SWEEP): uses the channel geometry
       directly. Matches the acoustic metaphor.
@@ -113,14 +109,6 @@ def select_beam_mode(
 # ---------------------------------------------------------------------------
 # Beam-steering adapter
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class BeamState:
-    """Per-layer runtime state used by the adapter."""
-
-    last_entropy: float | None = None
-    call_count: int = 0
 
 
 class BeamSteeringAdapter(nn.Module):
@@ -159,18 +147,24 @@ class BeamSteeringAdapter(nn.Module):
         nn.init.kaiming_uniform_(self.lora_down.weight, a=math.sqrt(5))
         nn.init.zeros_(self.lora_up.weight)
 
-        # Learnable beam geometry
+        # Learnable beam geometry.
+        # ``beam_gate`` is a plain scalar initialised to 0 so the beam term
+        # vanishes at initialisation - together with zero-init on
+        # ``lora_up``, this guarantees the adapter is a numerical identity
+        # at ``forward`` time, matching the LoRA convention and preventing
+        # an untrained adapter from degrading baseline evaluations.
         self.log_beam_width = nn.Parameter(torch.tensor(math.log(8.0)))
-        self.beam_strength = nn.Parameter(torch.tensor(0.0))  # sigmoid gate
+        self.beam_gate = nn.Parameter(torch.zeros(1))
 
-        # Channel directions (not trainable; they come from the offline SVD)
+        # Channel directions (not trainable; they come from the offline SVD).
+        # ``.copy()`` guards against non-writable numpy views (e.g. arrays
+        # decoded from base64 buffers by :meth:`ChannelMap.load`), which
+        # otherwise trigger PyTorch's read-only-tensor warning.
         if isinstance(channel_directions, np.ndarray):
-            channel_directions = torch.from_numpy(channel_directions)
+            channel_directions = torch.from_numpy(np.ascontiguousarray(channel_directions))
         self.register_buffer(
-            "channel_directions", channel_directions.float()
+            "channel_directions", channel_directions.detach().float()
         )
-
-        self.state = BeamState()
 
     # ---- beam envelope helpers ----------------------------------------
 
@@ -178,10 +172,14 @@ class BeamSteeringAdapter(nn.Module):
         self, seq_len: int, mode: BeamMode, device: torch.device
     ) -> torch.Tensor:
         """Return a ``(T,)`` non-negative envelope for the active mode."""
+        if seq_len <= 0:
+            return torch.zeros(0, device=device, dtype=torch.float32)
         positions = torch.arange(seq_len, device=device, dtype=torch.float32)
-        width = torch.exp(self.log_beam_width).clamp(min=1.0)
+        # dtype of beam parameters depends on model precision; cast width to
+        # float32 for stable envelope math, then downcast on output.
+        width = torch.exp(self.log_beam_width.float()).clamp(min=1.0)
         if mode == BeamMode.FOCUS:
-            center = seq_len - 1  # lookup end of sequence
+            center = float(seq_len - 1)  # lookup end of sequence
             env = torch.exp(-((positions - center) ** 2) / (2 * width * width))
         elif mode == BeamMode.SWEEP:
             env = 0.5 + 0.5 * torch.sin(
@@ -192,8 +190,11 @@ class BeamSteeringAdapter(nn.Module):
             # at 2/3 of the sequence, widens with width parameter
             center = 2 * seq_len / 3
             env = torch.sigmoid(-(positions - center) / width)
-        # normalise so the envelope sums to sqrt(T) (energy-preserving)
-        env = env / (env.sum() + 1e-6) * math.sqrt(max(seq_len, 1))
+        # normalise so the envelope sums to sqrt(T) (energy-preserving).
+        # guard against degenerate all-zero envelopes (shouldn't happen for
+        # any of the three modes, but defends against future extensions)
+        denom = env.sum().clamp(min=1e-6)
+        env = env / denom * math.sqrt(max(seq_len, 1))
         return env
 
     def _channel_projection(self, hidden: torch.Tensor) -> torch.Tensor:
@@ -230,25 +231,26 @@ class BeamSteeringAdapter(nn.Module):
                 channel_direction=self.channel_directions[0],
                 layer_idx=self.layer_idx,
                 num_layers=self.num_layers,
-                prev_attention_entropy=self.state.last_entropy,
             )
 
-        # LoRA contribution: low-rank delta
+        # LoRA contribution: low-rank delta. Zero at initialisation because
+        # ``lora_up.weight`` is zero-initialised.
         delta = self.lora_up(self.lora_down(hidden_states))
 
-        # Beam modulation: envelope weights each position, then we pull
-        # the delta toward the channel direction proportional to alignment.
+        # Beam modulation: envelope weights each position, then we pull the
+        # delta toward the channel direction proportional to alignment.
+        # ``beam_gate`` is zero at init so this term vanishes; training can
+        # move it freely positive or negative.
         env = self._envelope(seq_len, mode, hidden_states.device)
         alignment = self._channel_projection(hidden_states)  # (B, T)
         modulation = (alignment * env.unsqueeze(0)).unsqueeze(-1)  # (B, T, 1)
-        gate = torch.sigmoid(self.beam_strength)
         top = self.channel_directions[0]  # (d_model,)
 
-        # Final delta: LoRA output + directional beam bias
-        delta = delta + gate * modulation * top
-
-        self.state.call_count += 1
-        return delta
+        # Final delta: LoRA output + gated directional beam bias. Cast
+        # back to the host's dtype so ``hidden + delta`` stays precision-
+        # consistent when the host model is in bf16 or fp16.
+        delta = delta + self.beam_gate * modulation * top
+        return delta.to(hidden_states.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -270,12 +272,34 @@ def _find_attention_modules(model: nn.Module, family: str) -> list[nn.Module]:
     return attns
 
 
+def unpatch(model: nn.Module) -> nn.Module:
+    """Remove SOFAR adapters and hooks from a previously :func:`patch` -ed model.
+
+    Idempotent: returns ``model`` unchanged if it was never patched. Calling
+    this before :func:`patch` is safe and recommended when you want to swap
+    ChannelMaps in-place without accumulating hook handles.
+    """
+    handles = getattr(model, "sofar_hook_handles", [])
+    for h in handles:
+        try:
+            h.remove()
+        except Exception:
+            # handles may have been removed already; swallow defensively
+            pass
+    for attr in ("sofar_adapters", "sofar_hook_handles", "sofar_channel_map"):
+        if hasattr(model, attr):
+            delattr(model, attr)
+    return model
+
+
 def patch(
     model: nn.Module,
     channel_map: ChannelMap,
     *,
     rank: int = 8,
     top_k_directions: int = 4,
+    seed: int | None = None,
+    freeze_base: bool = True,
 ) -> nn.Module:
     """Inject beam-steering adapters into every attention block.
 
@@ -284,17 +308,33 @@ def patch(
     model is returned mutated; the original ``forward`` methods are untouched
     so the model still runs end-to-end.
 
+    Calling :func:`patch` twice on the same model is safe: any previously
+    attached SOFAR hooks and adapters are removed first via :func:`unpatch`.
+
     Args:
         model: A HuggingFace model. Must have been used to build
             ``channel_map`` (architecture mismatch raises).
         channel_map: Output of :func:`sofar.map_channels`.
-        rank: LoRA rank per adapter.
+        rank: LoRA rank per adapter. Must be positive.
         top_k_directions: How many ChannelMap directions to carry per layer.
+            Must be positive.
+        seed: If set, torch's RNG is temporarily seeded during adapter
+            construction so LoRA weights are deterministic across runs.
+            The caller's RNG state is restored on return.
+        freeze_base: When ``True`` (default, LoRA convention), the host
+            model's parameters are set to ``requires_grad=False`` and only
+            the adapter parameters remain trainable. Set to ``False`` if
+            you intend to fine-tune base weights alongside the adapter.
 
     Returns:
         The same model instance, now with :class:`BeamSteeringAdapter`
         modules registered under ``model.sofar_adapters`` and hooks attached.
     """
+    if rank <= 0:
+        raise ValueError(f"rank must be positive, got {rank}")
+    if top_k_directions <= 0:
+        raise ValueError(f"top_k_directions must be positive, got {top_k_directions}")
+
     from sofar.mapper import _detect_architecture
 
     family = _detect_architecture(model)
@@ -310,37 +350,85 @@ def patch(
             f"{len(attns)} attention blocks."
         )
 
+    # Idempotent: clear any previously attached adapters and hooks.
+    unpatch(model)
+
+    # Optionally seed torch's RNG locally so LoRA init is reproducible,
+    # then restore the caller's RNG state on exit. Wrapped in try/finally
+    # so that any exception thrown while building adapters does NOT leak
+    # the caller's RNG state - even if a future refactor adds raise-points
+    # after the seed mutation.
+    saved_rng = torch.random.get_rng_state() if seed is not None else None
+    if seed is not None:
+        torch.manual_seed(int(seed))
+
     adapters = nn.ModuleList()
-    hook_handles = []
+    hook_handles: list = []
 
-    for layer_idx, attn in enumerate(attns):
-        layer_channels = channel_map.layer(layer_idx).top_k(top_k_directions)
-        adapter = BeamSteeringAdapter(
-            d_model=channel_map.d_model,
-            channel_directions=layer_channels.directions,
-            rank=rank,
-            num_layers=channel_map.num_layers,
-            layer_idx=layer_idx,
-        )
-        adapters.append(adapter)
+    try:
+        # Move adapters onto the host model's device + dtype so the delta
+        # is addable to ``hidden_states`` without a cross-device transfer.
+        try:
+            host_param = next(model.parameters())
+            host_device, host_dtype = host_param.device, host_param.dtype
+        except StopIteration:
+            host_device, host_dtype = torch.device("cpu"), torch.float32
 
-        def make_hook(a: BeamSteeringAdapter):
-            def hook(_module: nn.Module, inputs: tuple):
-                if not inputs:
-                    return None
-                hidden = inputs[0]
-                if not isinstance(hidden, torch.Tensor) or hidden.ndim != 3:
-                    return None
-                delta = a(hidden)
-                new_hidden = hidden + delta
-                return (new_hidden,) + tuple(inputs[1:])
+        for layer_idx, attn in enumerate(attns):
+            layer_channels = channel_map.layer(layer_idx).top_k(top_k_directions)
+            adapter = BeamSteeringAdapter(
+                d_model=channel_map.d_model,
+                channel_directions=layer_channels.directions,
+                rank=rank,
+                num_layers=channel_map.num_layers,
+                layer_idx=layer_idx,
+            ).to(device=host_device, dtype=host_dtype)
+            adapters.append(adapter)
 
-            return hook
+            def make_hook(a: BeamSteeringAdapter):
+                def hook(_module: nn.Module, args: tuple, kwargs: dict):
+                    # Find hidden_states either positionally or by kwarg name.
+                    new_args = args
+                    if (
+                        args
+                        and isinstance(args[0], torch.Tensor)
+                        and args[0].ndim == 3
+                    ):
+                        hidden = args[0]
+                        delta = a(hidden)
+                        new_args = (hidden + delta,) + tuple(args[1:])
+                        return (new_args, kwargs)
+                    for key in ("hidden_states", "x", "input"):
+                        val = kwargs.get(key)
+                        if isinstance(val, torch.Tensor) and val.ndim == 3:
+                            delta = a(val)
+                            new_kwargs = dict(kwargs)
+                            new_kwargs[key] = val + delta
+                            return (new_args, new_kwargs)
+                    return None  # no (B,T,d) tensor found; leave unmodified
 
-        handles = attn.register_forward_pre_hook(make_hook(adapter))
-        hook_handles.append(handles)
+                return hook
 
-    model.sofar_adapters = adapters
-    model.sofar_hook_handles = hook_handles
-    model.sofar_channel_map = channel_map
+            handles = attn.register_forward_pre_hook(
+                make_hook(adapter), with_kwargs=True
+            )
+            hook_handles.append(handles)
+
+        model.sofar_adapters = adapters
+        model.sofar_hook_handles = hook_handles
+        model.sofar_channel_map = channel_map
+
+        if freeze_base:
+            # LoRA convention: only the adapter is trainable at init.
+            for p in model.parameters():
+                p.requires_grad_(False)
+            for p in adapters.parameters():
+                p.requires_grad_(True)
+    finally:
+        # Always restore the caller's RNG, even if adapter construction
+        # raised partway through. Otherwise downstream randomness in the
+        # caller would silently inherit our local seed.
+        if saved_rng is not None:
+            torch.random.set_rng_state(saved_rng)
+
     return model

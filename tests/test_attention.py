@@ -40,9 +40,9 @@ def test_adapter_forward_shape_and_zero_init():
     hidden = torch.randn(1, 8, d)
     delta = adapter(hidden)
     assert delta.shape == hidden.shape
-    # With B_up zero-initialised and beam_strength sigmoid(0)=0.5, there will
-    # be some contribution from the beam term. Ensure it is finite.
-    assert torch.isfinite(delta).all()
+    # lora_up weights + beam_gate are zero-initialised, so a fresh adapter
+    # produces an exact zero delta (LoRA-convention identity-at-init).
+    assert torch.allclose(delta, torch.zeros_like(delta), atol=1e-6)
 
 
 def test_adapter_respects_explicit_mode():
@@ -52,6 +52,10 @@ def test_adapter_respects_explicit_mode():
         d_model=d, channel_directions=dirs,
         rank=4, num_layers=2, layer_idx=0,
     )
+    # Force beam_gate away from zero so the three modes produce distinct
+    # deltas (at init, all three modes correctly produce zero).
+    with torch.no_grad():
+        adapter.beam_gate.fill_(1.0)
     hidden = torch.randn(1, 8, d)
     d_focus = adapter(hidden, mode=BeamMode.FOCUS)
     d_sweep = adapter(hidden, mode=BeamMode.SWEEP)
@@ -59,6 +63,7 @@ def test_adapter_respects_explicit_mode():
     assert d_focus.shape == d_sweep.shape == d_track.shape == hidden.shape
     # Different modes should produce different envelopes -> different deltas
     assert not torch.allclose(d_focus, d_sweep)
+    assert not torch.allclose(d_sweep, d_track)
 
 
 def test_patch_attaches_adapters(fake_gpt2):

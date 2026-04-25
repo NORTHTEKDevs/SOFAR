@@ -94,11 +94,17 @@ def compute_fidelity_score(
     aggregate across context lengths.
     """
     # ----- default placeholder: cosine similarity of end hiddens -----
-    with_end = hidden_with_marker[-1]
-    without_end = hidden_without_marker[-1]
-    w = with_end / (np.linalg.norm(with_end) + 1e-8)
-    wo = without_end / (np.linalg.norm(without_end) + 1e-8)
-    cos = float(np.clip(np.dot(w, wo), -1.0, 1.0))
+    with_end = np.asarray(hidden_with_marker[-1], dtype=np.float32)
+    without_end = np.asarray(hidden_without_marker[-1], dtype=np.float32)
+    with_norm = float(np.linalg.norm(with_end))
+    without_norm = float(np.linalg.norm(without_end))
+    # If either hidden is a near-zero vector the cosine is ill-defined;
+    # report 0.0 (no detectable marker signal) rather than a bogus 0.5.
+    if with_norm < 1e-6 or without_norm < 1e-6:
+        return 0.0
+    w = with_end / with_norm
+    wo = without_end / without_norm
+    cos = float(np.clip(float(np.dot(w, wo)), -1.0, 1.0))
     # Reward preservation of difference: lower cosine = more of the marker
     # is expressed -> higher fidelity (naive inverse mapping).
     return float(1.0 - (cos + 1) / 2)
@@ -142,7 +148,9 @@ def run_fidelity(
     patched: bool,
     model_name: str,
     seed: int,
+    samples: int | None = None,  # accepted for API uniformity; fidelity is deterministic
 ) -> "SuiteResult":
+    del samples
     from sofar.benchmarks import SuiteResult
     from sofar.benchmarks.needle import _resolve_tokenizer
 

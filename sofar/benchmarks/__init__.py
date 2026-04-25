@@ -26,9 +26,16 @@ class SuiteResult:
     per_length: dict[int, float] = field(default_factory=dict)
     notes: str = ""
 
+    def __post_init__(self) -> None:
+        # Normalise keys to int so lookups succeed after a JSON round-trip
+        # (JSON only stores string keys). Silently tolerates already-int
+        # keys for in-process construction.
+        if self.per_length:
+            self.per_length = {int(k): float(v) for k, v in self.per_length.items()}
+
     def accuracy_at(self, context_length: int) -> float:
         """Return the suite's metric at ``context_length``. 0.0 if absent."""
-        return float(self.per_length.get(context_length, 0.0))
+        return float(self.per_length.get(int(context_length), 0.0))
 
 
 @dataclass
@@ -63,6 +70,32 @@ class BenchmarkResults:
             json.dumps(self.to_json(), indent=2), encoding="utf-8"
         )
 
+    @classmethod
+    def load(cls, path: str | Path) -> "BenchmarkResults":
+        """Reload a :class:`BenchmarkResults` previously saved with :meth:`save`.
+
+        Coerces JSON string keys on ``per_length`` back to int so
+        :meth:`accuracy_at` and downstream consumers see the same key type
+        the in-memory object originally used.
+        """
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        suites: dict[str, SuiteResult] = {}
+        for name, data in (raw.get("suites") or {}).items():
+            suites[name] = SuiteResult(
+                suite=data["suite"],
+                model_name=data["model_name"],
+                patched=bool(data.get("patched", False)),
+                per_length={int(k): float(v) for k, v in data.get("per_length", {}).items()},
+                notes=data.get("notes", ""),
+            )
+        return cls(
+            model_name=raw["model_name"],
+            patched=bool(raw.get("patched", False)),
+            context_lengths=[int(x) for x in raw.get("context_lengths", [])],
+            suites=suites,
+            created_at=raw.get("created_at", ""),
+        )
+
 
 _SUITE_DISPATCH = {
     "needle": run_needle,
@@ -80,6 +113,7 @@ def run_benchmark(
     patched: bool | None = None,
     model_name: str | None = None,
     seed: int = 0,
+    samples: int | None = None,
 ) -> BenchmarkResults:
     """Run one or more benchmark suites against ``model``.
 
@@ -91,22 +125,31 @@ def run_benchmark(
         patched: Whether ``model`` has SOFAR adapters. Auto-detected if None.
         model_name: Optional label override.
         seed: RNG seed for deterministic data generation.
+        samples: Number of samples per (context_length x needle_position).
+            Defaults vary by suite (needle / multihop: 16). For publishable
+            results use at least 32; the default is tuned for fast iteration,
+            not statistical significance.
 
     Returns:
         :class:`BenchmarkResults` with per-suite, per-length metrics.
     """
+    if any(L <= 0 for L in (context_lengths or [])):
+        raise ValueError("context_lengths must all be positive")
+    if samples is not None and samples <= 0:
+        raise ValueError(f"samples must be positive when set, got {samples}")
+
     lengths = context_lengths or [4096, 16384]
     suites = [suite] if isinstance(suite, str) else list(suite)
     if patched is None:
         patched = hasattr(model, "sofar_adapters")
-    name = (
+    resolved_name = (
         model_name
         or getattr(getattr(model, "config", None), "_name_or_path", None)
         or "unknown"
     )
 
     results = BenchmarkResults(
-        model_name=name, patched=bool(patched), context_lengths=lengths
+        model_name=resolved_name, patched=bool(patched), context_lengths=lengths
     )
     for name in suites:
         fn = _SUITE_DISPATCH.get(name)
@@ -115,7 +158,7 @@ def run_benchmark(
                 f"unknown suite '{name}'; expected one of "
                 f"{list(_SUITE_DISPATCH)}"
             )
-        results.suites[name] = fn(
+        kwargs = dict(
             model=model,
             tokenizer=tokenizer,
             context_lengths=lengths,
@@ -123,6 +166,9 @@ def run_benchmark(
             model_name=results.model_name,
             seed=seed,
         )
+        if samples is not None:
+            kwargs["samples"] = samples
+        results.suites[name] = fn(**kwargs)
     return results
 
 
