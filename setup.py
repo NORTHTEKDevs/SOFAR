@@ -15,7 +15,7 @@ REQUIREMENTS = [
 
 setup(
     name="sofar",
-    version="0.1.0",
+    version="0.4.0",
     description=(
         "Signal-Optimized Frequency-Aligned Routing: a bio-inspired acoustic "
         "geometry routing layer for transformer models."

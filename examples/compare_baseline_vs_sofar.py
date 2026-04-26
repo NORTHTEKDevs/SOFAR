@@ -1,22 +1,37 @@
 # CONFIDENTIAL - PATENT PENDING
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
+# Copyright (c) 2026 Kristian Baer / Northtek / NORTHTEKDevs
 """
-Example: patch a Llama-3 model with SOFAR beam-steering attention
-=================================================================
+Example: compare baseline vs SOFAR-patched on a single causal LM
+================================================================
 
-End-to-end demonstration of the three-stage SOFAR workflow:
+End-to-end demonstration of the three-stage SOFAR workflow as a quick
+A/B comparison **without** the training step (so it runs in a minute on
+CPU). For a comparison that *includes* training, see
+``examples/run_demo.py``, which adds a third arm (SOFAR-trained).
 
-1. Load a pretrained transformer.
+What this script does:
+
+1. Load a pretrained HuggingFace causal LM.
 2. Compute its ChannelMap via offline SVD.
-3. Inject the beam-steering adapter and compare long-context behaviour.
+3. Patch with SOFAR (untrained, identity-at-init).
+4. Run a small benchmark on both and print the comparison.
 
-Run with::
+Because the adapter is identity at init, this script reports zero delta
+on every metric - that is the point. It demonstrates the LoRA-convention
+guarantee: a freshly patched model is numerically indistinguishable from
+the baseline. The training delta lives in ``examples/run_demo.py``.
 
-    python examples/patch_llama.py --model meta-llama/Meta-Llama-3-8B
+Usage::
 
-GPT-2 works out of the box for smoke testing (``--model gpt2``) and does not
-require a HuggingFace access token.
+    python examples/compare_baseline_vs_sofar.py                      # gpt2
+    python examples/compare_baseline_vs_sofar.py --model gpt2-medium  # 355M
+    python examples/compare_baseline_vs_sofar.py --model mistralai/Mistral-7B-v0.1
+        # GPU recommended for any 7B+ model
+
+For Llama-3 / gated models, ensure your HuggingFace credentials have
+access first (``huggingface-cli login``), then pass the model identifier
+on the ``--model`` flag.
 """
 
 from __future__ import annotations

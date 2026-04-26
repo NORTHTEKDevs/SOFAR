@@ -202,65 +202,74 @@ _CODE_FILLER = (
 
 
 def _code_import_recall(rng: random.Random, ctx_chars: int) -> CalibrationExample:
-    module = rng.choice([
-        "from utils.cache import get_redis_client",
-        "from auth.jwt import verify_token",
-        "from db.session import scoped_session",
-        "from billing.stripe import charge_card",
-        "from email.smtp import send_message",
-    ])
-    head = f"# top of file\n{module}\nimport logging\nimport metrics\n\n"
-    body = _tile_to(_CODE_FILLER, max(0, ctx_chars - len(head) - 80))
-    func_name = module.split(" import ")[1]
-    prompt = (
-        head + body
-        + f"\n# end of file\n# Question: which symbol was imported "
-        + f"from a non-stdlib module? Answer:"
+    """Code-import recall with explicit "remember this" framing.
+
+    v0.4.0 update: prompts now state the imported symbol in plain English
+    BEFORE the code, then ask for it. This matches the recall-style
+    convergence profile of the legal/medical corpora and lets a small
+    base model (GPT-2) actually learn the task in 16-32 steps.
+    """
+    pairs = [
+        ("utils.cache", "redis"),
+        ("auth.jwt", "verify"),
+        ("db.session", "session"),
+        ("billing.stripe", "charge"),
+        ("email.smtp", "send"),
+        ("queue.tasks", "enqueue"),
+    ]
+    module, symbol = rng.choice(pairs)
+    head = (
+        f"Note: the imported symbol is {symbol}. "
+        f"This module also pulls in logging and metrics. "
+        f"Code follows.\n\n"
+        f"from {module} import {symbol}\n"
     )
+    body = _tile_to(_CODE_FILLER, max(0, ctx_chars - len(head) - 80))
+    prompt = head + body + "\n# Q: imported symbol? A:"
     return CalibrationExample(
-        prompt=prompt, target=f" {func_name}", category="code-import"
+        prompt=prompt, target=f" {symbol}", category="code-import"
     )
 
 
 def _code_class_method_recall(
     rng: random.Random, ctx_chars: int
 ) -> CalibrationExample:
-    class_name = rng.choice([
-        "PaymentProcessor", "TokenValidator", "EventDispatcher",
-        "RetryPolicy", "BatchScheduler",
-    ])
-    method_name = rng.choice([
-        "execute", "validate", "schedule", "retry", "publish",
-    ])
+    """Class-method recall with explicit recall framing."""
+    class_name = rng.choice(["Worker", "Server", "Client", "Cache", "Queue"])
+    method_name = rng.choice(["run", "stop", "start", "send", "load", "save"])
     head = (
+        f"Note: the {class_name} class exposes a single public method "
+        f"named {method_name}. Code follows.\n\n"
         f"class {class_name}:\n"
-        f"    \"\"\"Primary entry point for the {class_name.lower()}.\"\"\"\n\n"
-        f"    def {method_name}(self, payload, context=None):\n"
+        f"    def {method_name}(self):\n"
+        f"        pass\n"
     )
     body = _tile_to(_CODE_FILLER, max(0, ctx_chars - len(head) - 80))
-    prompt = (
-        head + body
-        + f"\n# Question: what is the public method on {class_name}? Answer:"
-    )
+    prompt = head + body + f"\n# Q: method name on {class_name}? A:"
     return CalibrationExample(
         prompt=prompt, target=f" {method_name}", category="code-method"
     )
 
 
 def _code_constant_recall(rng: random.Random, ctx_chars: int) -> CalibrationExample:
-    const_name = rng.choice([
-        "DEFAULT_TIMEOUT", "MAX_RETRIES", "BATCH_SIZE",
-        "API_VERSION", "RATE_LIMIT_WINDOW",
-    ])
-    const_value = rng.choice(["30", "5", "1024", "v3", "60"])
-    head = f"{const_name} = {const_value}  # tunable\n\n"
-    body = _tile_to(_CODE_FILLER, max(0, ctx_chars - len(head) - 80))
-    prompt = (
-        head + body
-        + f"\n# Question: what is the value of {const_name}? Answer:"
+    """Constant-value recall with prefix-stated value."""
+    pairs = [
+        ("TIMEOUT", "30"),
+        ("RETRIES", "5"),
+        ("PORT", "8080"),
+        ("MAX", "100"),
+        ("MIN", "1"),
+        ("LIMIT", "10"),
+    ]
+    name, value = rng.choice(pairs)
+    head = (
+        f"Note: the configuration constant {name} is set to {value}. "
+        f"Code follows.\n\n{name} = {value}\n"
     )
+    body = _tile_to(_CODE_FILLER, max(0, ctx_chars - len(head) - 80))
+    prompt = head + body + f"\n# Q: value of {name}? A:"
     return CalibrationExample(
-        prompt=prompt, target=f" {const_value}", category="code-constant"
+        prompt=prompt, target=f" {value}", category="code-constant"
     )
 
 

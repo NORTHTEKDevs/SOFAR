@@ -71,6 +71,10 @@ recipient, and content summary.
 | Date       | Event                                | Recipient / Audience    | Notes |
 | ---------- | ------------------------------------ | ----------------------- | ----- |
 | 2026-04-24 | Initial implementation drafted       | Claude (internal tool)  | Local use only, no external transmission |
+| 2026-04-24 | v0.1.0 pushed to NORTHTEKDevs/SOFAR  | GitHub (private repo)   | Repo private; only NORTHTEKDevs has read access. Source visible to GitHub itself per ToS. |
+| 2026-04-24 | v0.2.0 commercial doc set added      | NORTHTEKDevs/SOFAR private | PRICING.md, EVAL_GUIDE.md, LICENSING.md, CONTACT.md describe commercial offering. Architectural framing kept high-level (mechanisms named: SVD channel mapper, beam-steering attention, multi-resolution band fusion). No formula-level disclosure. |
+| 2026-04-25 | v0.3.0 SALES.md + scaling numbers    | NORTHTEKDevs/SOFAR private | Sales one-pager strips bio framing; benchmark tables for GPT-2 small + medium. Numbers describable as performance lift; do not disclose strategic-TODO formulas. |
+| 2026-04-26 | v0.4.0 + provisional preparation log | Internal                | export bundle + corpora + training tests added. No new external disclosures. |
 
 ---
 

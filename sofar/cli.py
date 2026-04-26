@@ -23,8 +23,10 @@ from pathlib import Path
 
 from sofar.mapper import ChannelMap, map_channels
 from sofar.attention import patch as sofar_patch
+from sofar.export import export_bundle
 from sofar.training import (
     TrainingConfig,
+    load_adapter_checkpoint,
     make_synthetic_corpus,
     save_adapter_checkpoint,
     train_adapter,
@@ -152,6 +154,29 @@ def cmd_train(args: argparse.Namespace) -> int:
         json.dumps(result.to_json(), indent=2), encoding="utf-8"
     )
     print(f"[sofar.train] saved -> {out_dir}")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    """Bundle a trained SOFAR deployment into a single directory."""
+    model = _load_model(args.model)
+    channel_map = ChannelMap.load(args.channel_map)
+    patched = sofar_patch(
+        model, channel_map, rank=args.rank,
+        top_k_directions=args.top_k, seed=args.seed,
+        freeze_base=True,
+    )
+    if args.adapter:
+        load_adapter_checkpoint(patched, args.adapter)
+    out = export_bundle(
+        patched, args.output,
+        base_model_name=args.model, notes=args.notes,
+    )
+    print(f"[sofar.export] bundle written -> {out}")
+    print(
+        f"[sofar.export] reload with: python -c \"from sofar import "
+        f"from_pretrained; m, tok = from_pretrained('{out}')\""
+    )
     return 0
 
 
@@ -315,6 +340,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--log-every", type=int, default=25)
     p_train.add_argument("--seed", type=int, default=0)
     p_train.set_defaults(func=cmd_train)
+
+    # export
+    p_export = sub.add_parser(
+        "export",
+        help="Bundle (model + channel_map + adapter) into one directory.",
+    )
+    p_export.add_argument("model", help="Base HuggingFace model.")
+    p_export.add_argument("channel_map", help="ChannelMap JSON path.")
+    p_export.add_argument("--adapter", default=None,
+                          help="Trained adapter .pt to bake in (optional).")
+    p_export.add_argument("--output", required=True,
+                          help="Output directory for the bundle.")
+    p_export.add_argument("--rank", type=_positive_int, default=8)
+    p_export.add_argument("--top-k", type=_positive_int, default=4)
+    p_export.add_argument("--seed", type=int, default=42)
+    p_export.add_argument("--notes", default=None,
+                          help="Free-text notes embedded in manifest.")
+    p_export.set_defaults(func=cmd_export)
 
     # bench
     p_bench = sub.add_parser("bench", help="Run benchmark suite.")

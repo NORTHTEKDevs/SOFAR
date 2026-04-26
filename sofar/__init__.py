@@ -39,8 +39,9 @@ from sofar.corpora import (
     make_medical_corpus,
     make_mixed_corpus,
 )
+from sofar.export import export_bundle, from_pretrained
 
-__version__ = "0.1.0"
+__version__ = "0.4.0"
 __all__ = [
     # mapper
     "ChannelMap",
@@ -73,4 +74,7 @@ __all__ = [
     "make_medical_corpus",
     "make_code_corpus",
     "make_mixed_corpus",
+    # bundle export / import
+    "export_bundle",
+    "from_pretrained",
 ]
