@@ -816,7 +816,11 @@ SOFAR/
 │   ├── test_encoder.py
 │   └── test_attention.py
 ├── examples/
-│   └── patch_llama.py           # end-to-end demo script
+│   ├── compare_baseline_vs_sofar.py  # baseline vs untrained-SOFAR A/B
+│   ├── run_demo.py                   # full train + benchmark demo
+│   ├── generic_wrapper.py            # 3 framework-agnostic wrappers
+│   ├── langchain_integration.py      # LangChain HuggingFacePipeline shim
+│   └── Modelfile                     # Ollama integration template
 ├── PATENT_NOTES.md              # patent claims + disclosure log
 ├── LICENSE                      # proprietary, patent pending
 ├── README.md                    # this file

@@ -24,7 +24,7 @@ publicly visible PR titles or bodies if this repo is ever made public.
 
 - [ ] `python -W error -m pytest tests/` exits 0
 - [ ] Public API symbols still resolve (`python -c "import sofar; print(len(sofar.__all__))"`)
-- [ ] Real-GPT-2 forward pass survives (`python examples/patch_llama.py --model gpt2`)
+- [ ] Real-GPT-2 forward pass survives (`python examples/compare_baseline_vs_sofar.py --model gpt2`)
 - [ ] If touching benchmarks: ran with `--samples 32` minimum
 - [ ] If touching `_w_read` / `_w_write` / `_extract_residual_projections`:
       verified on at least one real Conv1D-based model AND one Linear-based model

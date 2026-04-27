@@ -93,6 +93,48 @@ def test_fuse_bands_with_band_gate():
     assert fused.shape == (2, 8, d)
 
 
+def test_entropy_adaptive_gate_forward_shape_and_finite():
+    """EntropyAdaptiveGate is a public export since v0.2.0; this test
+    catches the BSHR-R4 regression where a missing `import math` in
+    encoder.py made every forward call NameError-crash."""
+    from sofar import EntropyAdaptiveGate
+
+    d = 32
+    gate = EntropyAdaptiveGate(d)
+    low = torch.randn(2, 8, d)
+    mid = torch.randn(2, 8, d)
+    high = torch.randn(2, 8, d)
+    out = gate(low, mid, high)
+    assert out.shape == (2, 8, d)
+    assert torch.isfinite(out).all()
+
+
+def test_entropy_adaptive_gate_seq_length_one():
+    """Edge case: sequence length 1 (autoregressive single-token step)."""
+    from sofar import EntropyAdaptiveGate
+
+    gate = EntropyAdaptiveGate(d_model=16)
+    x = torch.randn(1, 1, 16)
+    out = gate(x, x, x)
+    assert out.shape == (1, 1, 16)
+    assert torch.isfinite(out).all()
+
+
+def test_entropy_adaptive_gate_pluggable_into_fuse_bands():
+    """EntropyAdaptiveGate must be a drop-in replacement for BandGate
+    via the gate_params kwarg of fuse_bands."""
+    from sofar import EntropyAdaptiveGate
+
+    d = 32
+    gate = EntropyAdaptiveGate(d)
+    low = torch.randn(2, 4, d)
+    mid = torch.randn(2, 4, d)
+    high = torch.randn(2, 4, d)
+    fused = fuse_bands(low, mid, high, gate_params=gate)
+    assert fused.shape == (2, 4, d)
+    assert torch.isfinite(fused).all()
+
+
 def test_frequency_layered_encoder_forward():
     d = 32
     enc = FrequencyLayeredEncoder(d_model=d, mid_window=7)
