@@ -434,7 +434,24 @@ python -m pytest tests/ -v
 
 ---
 
-## Quick start (60 seconds)
+## Quick start — three-line deploy from a saved bundle
+
+If you've been licensed a pre-trained SOFAR bundle, deploying it is one
+function call (v0.4.0+):
+
+```python
+from sofar import from_pretrained
+
+model, tokenizer = from_pretrained("./sofar-bundle-mistral-7b-legal")
+# `model` is a vanilla HuggingFace causal LM with SOFAR adapters wired in.
+# Use it anywhere you'd use a `transformers` model.
+```
+
+The bundle directory contains the base model, the ChannelMap, the trained
+adapter weights, and a manifest describing how they fit together. See
+`sofar/export.py` for the schema.
+
+## Quick start — full demo (60 seconds)
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -562,7 +579,11 @@ Three band encoders running in parallel:
 The three bands are merged by `fuse_bands(low, mid, high, gate_params=?)`.
 `FrequencyLayeredEncoder` defaults to a learnable `BandGate` (matching
 spec BR-008 "learned weighted fusion"); pass `use_learned_gate=False` to
-fall back to a plain mean for ablation studies. The exact gating formula
+fall back to a plain mean for ablation studies. As of v0.2.0+ a research-
+grade alternative `EntropyAdaptiveGate` ships alongside `BandGate`: it
+weights LOW vs HIGH bands based on the measured attention entropy of the
+input (matching the SOFAR acoustic metaphor — high uncertainty / fog
+shifts weight toward lower-frequency carriers). The exact gating formula
 remains a strategic TODO so you can swap in your own — see below.
 
 ---
@@ -597,6 +618,43 @@ sofar patch gpt2 gpt2_channels.json --output gpt2-sofar --rank 8
 - `--rank N` — LoRA rank (default: 8)
 - `--top-k N` — channel directions per adapter (default: 4)
 
+### `sofar train <model> <channel_map>`  *(v0.2.0+)*
+
+Train the SOFAR adapter on a synthetic calibration corpus. Host model
+stays frozen; only LoRA + beam_gate parameters are optimised.
+
+```bash
+sofar train gpt2 gpt2_channels.json --output gpt2-trained \
+    --corpus-size 48 --epochs 2 --lr 5e-4
+```
+
+**Flags:**
+
+- `--output DIR` — destination for adapter checkpoint
+- `--rank / --top-k` — LoRA rank + channel directions per adapter
+- `--corpus-size N` — calibration examples (default 64)
+- `--ctx-chars N` — prompt length per example
+- `--epochs / --lr / --max-length / --seed`
+
+### `sofar export <model> <channel_map>`  *(v0.4.0+)*
+
+Bundle (model + ChannelMap + trained adapter) into one self-contained
+directory. Reload in code with `sofar.from_pretrained(path)`.
+
+```bash
+sofar export gpt2 gpt2_channels.json \
+    --adapter gpt2-trained/sofar_adapters.pt \
+    --output gpt2-bundle \
+    --notes "Synthetic corpus, 48 ex × 2 epochs, v0.4.0"
+```
+
+**Flags:**
+
+- `--adapter PATH` — trained `.pt` to bake in (optional; identity-init if absent)
+- `--output DIR` — bundle directory (required)
+- `--rank / --top-k / --seed` — adapter geometry overrides
+- `--notes` — free-text manifest entry (e.g. corpus / training config)
+
 ### `sofar bench <model> [--patched]`
 
 Run one or more benchmark suites.
@@ -611,6 +669,7 @@ sofar bench gpt2 --patched --channel-map gpt2_channels.json --suite needle
 - `--suite` — comma-separated subset of `{needle, multihop, fidelity}`
 - `--context-lengths` — comma-separated token budgets
 - `--patched / --channel-map` — activate SOFAR adapter before benching
+- `--samples N` — samples per cell *(v0.2.0+)*
 - `--rank / --seed / --output` — usual knobs
 
 ### `sofar report <results_dir>`

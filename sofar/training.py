@@ -248,6 +248,10 @@ def train_adapter(
         raise RuntimeError(
             "patched_model has no sofar_adapters - call sofar.patch() first."
         )
+    if not corpus:
+        raise ValueError(
+            "calibration corpus is empty; pass at least one CalibrationExample"
+        )
     cfg = config or TrainingConfig()
     torch.manual_seed(cfg.seed)
     if tokenizer.pad_token is None and tokenizer.eos_token is not None:
@@ -286,12 +290,22 @@ def train_adapter(
 
             out = patched_model(input_ids=input_ids, labels=labels)
             loss = out.loss
+            loss_val = float(loss.detach().cpu().item())
+            # Abort early on NaN/Inf loss - continuing would corrupt every
+            # subsequent step's gradients without surfacing the failure.
+            if not math.isfinite(loss_val):
+                raise RuntimeError(
+                    f"non-finite training loss at step {step} "
+                    f"(value={loss_val}); aborting before adapter weights "
+                    f"are corrupted. Common causes: malformed corpus, "
+                    f"tokenizer mismatch, fp16 underflow, learning rate "
+                    f"too high."
+                )
             optim.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(adapter_params, cfg.grad_clip)
             optim.step()
 
-            loss_val = float(loss.detach().cpu().item())
             losses.append(loss_val)
             if math.isnan(initial_loss):
                 initial_loss = loss_val

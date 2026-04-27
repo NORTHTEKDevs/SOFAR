@@ -154,7 +154,11 @@ def from_pretrained(
     """
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    bundle = Path(bundle_dir)
+    bundle = Path(bundle_dir).resolve()
+    if not bundle.is_dir():
+        raise FileNotFoundError(
+            f"bundle directory does not exist: {bundle}"
+        )
     manifest_path = bundle / _MANIFEST_NAME
     if not manifest_path.exists():
         raise FileNotFoundError(
@@ -162,14 +166,48 @@ def from_pretrained(
             "is this directory a SOFAR bundle?"
         )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("sofar_bundle_version") != _BUNDLE_VERSION:
+    bundle_version = manifest.get("sofar_bundle_version")
+    if bundle_version != _BUNDLE_VERSION:
+        if (
+            isinstance(bundle_version, int)
+            and bundle_version > _BUNDLE_VERSION
+        ):
+            raise ValueError(
+                f"bundle version {bundle_version} is newer than this "
+                f"SOFAR install supports (max {_BUNDLE_VERSION}). "
+                "Upgrade SOFAR (`pip install -U sofar`) or ask the bundle "
+                "publisher for a v"
+                f"{_BUNDLE_VERSION}-compatible export."
+            )
         raise ValueError(
-            f"unsupported bundle version "
-            f"{manifest.get('sofar_bundle_version')}; "
-            f"expected {_BUNDLE_VERSION}"
+            f"unsupported bundle version {bundle_version}; "
+            f"expected {_BUNDLE_VERSION}. Bundle may be corrupt or from "
+            "a SOFAR fork."
         )
 
-    model_dir = bundle / manifest["files"]["model_dir"]
+    # Resolve every file path relative to the bundle root and verify it
+    # stays *inside* the bundle. Defends against malicious manifests with
+    # path-traversal entries (e.g. "../../etc/passwd").
+    def _safe_path(name: str, key: str) -> Path:
+        candidate = (bundle / name).resolve()
+        try:
+            candidate.relative_to(bundle)
+        except ValueError as exc:
+            raise ValueError(
+                f"manifest entry {key}={name!r} resolves outside the "
+                f"bundle directory ({candidate}); refusing to load"
+            ) from exc
+        return candidate
+
+    files = manifest.get("files") or {}
+    model_dir = _safe_path(files.get("model_dir", "model"), "model_dir")
+    channel_map_path = _safe_path(
+        files.get("channel_map", "channel_map.json"), "channel_map",
+    )
+    adapter_path = _safe_path(
+        files.get("adapter_state", "sofar_adapters.pt"), "adapter_state",
+    )
+
     model = AutoModelForCausalLM.from_pretrained(model_dir)
 
     try:
@@ -180,14 +218,14 @@ def from_pretrained(
     if tokenizer.pad_token is None and tokenizer.eos_token is not None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    channel_map = ChannelMap.load(bundle / manifest["files"]["channel_map"])
+    channel_map = ChannelMap.load(channel_map_path)
     inferred_rank = rank or int(manifest.get("adapter_rank") or 8)
     inferred_topk = top_k_directions or int(manifest.get("top_k_directions") or 4)
     patched = patch(
         model, channel_map, rank=inferred_rank,
         top_k_directions=inferred_topk, seed=seed, freeze_base=True,
     )
-    load_adapter_checkpoint(patched, bundle / manifest["files"]["adapter_state"])
+    load_adapter_checkpoint(patched, adapter_path)
     patched.eval()
     return patched, tokenizer
 

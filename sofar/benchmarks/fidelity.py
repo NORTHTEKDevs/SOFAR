@@ -105,6 +105,12 @@ def compute_fidelity_score(
             f"hiddens must be 2-D (seq, d_model); got "
             f"{h_with.shape} and {h_wo.shape}"
         )
+    if h_with.shape[1] != h_wo.shape[1]:
+        raise ValueError(
+            f"hidden tensors disagree on d_model axis: "
+            f"with={h_with.shape[1]} vs without={h_wo.shape[1]}. "
+            "The two trajectories must come from the same model."
+        )
     seq = min(h_with.shape[0], h_wo.shape[0])
     if seq == 0:
         return 0.0

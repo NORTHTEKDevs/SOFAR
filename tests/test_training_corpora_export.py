@@ -161,6 +161,29 @@ def test_train_adapter_rejects_unpatched_model(tiny_gpt2, gpt2_tokenizer):
         )
 
 
+def test_train_adapter_rejects_empty_corpus(tiny_gpt2, gpt2_tokenizer):
+    """Empty corpus must raise immediately, not silently no-op (R3 fix)."""
+    cm = map_channels(tiny_gpt2, top_k=4)
+    patched = patch(tiny_gpt2, cm, rank=2, seed=42, freeze_base=True)
+    with pytest.raises(ValueError, match="empty"):
+        train_adapter(patched, gpt2_tokenizer, [])
+
+
+def test_train_adapter_aborts_on_nan_loss(tiny_gpt2, gpt2_tokenizer):
+    """NaN loss must abort training, not propagate silently (R3 fix)."""
+    cm = map_channels(tiny_gpt2, top_k=4)
+    patched = patch(tiny_gpt2, cm, rank=2, seed=42, freeze_base=True)
+    # Force NaN by corrupting an adapter weight after patching.
+    with torch.no_grad():
+        patched.sofar_adapters[0].lora_up.weight[0, 0] = float("nan")
+    corpus = [CalibrationExample(prompt="Hello world", target=" test")]
+    with pytest.raises(RuntimeError, match="non-finite training loss"):
+        train_adapter(
+            patched, gpt2_tokenizer, corpus,
+            config=TrainingConfig(epochs=1, max_length=32, log_every=99),
+        )
+
+
 def test_save_load_adapter_checkpoint_roundtrip(
     tiny_gpt2, gpt2_tokenizer, tmp_path: Path
 ):
@@ -277,3 +300,52 @@ def test_from_pretrained_rejects_non_bundle_dir(tmp_path: Path):
     bogus.mkdir()
     with pytest.raises(FileNotFoundError, match="manifest"):
         from_pretrained(bogus)
+
+
+def test_from_pretrained_rejects_path_traversal(tmp_path: Path):
+    """Manifest path-traversal entries must be rejected (R3 fix)."""
+    import json
+    bundle = tmp_path / "evil_bundle"
+    bundle.mkdir()
+    bad = {
+        "sofar_bundle_version": 1,
+        "sofar_version": "0.4.0",
+        "base_model": "gpt2",
+        "files": {
+            "model_dir": "../../etc",  # path traversal
+            "channel_map": "channel_map.json",
+            "adapter_state": "sofar_adapters.pt",
+        },
+    }
+    (bundle / _MANIFEST_NAME).write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="resolves outside"):
+        from_pretrained(bundle)
+
+
+def test_from_pretrained_rejects_future_bundle_version(tmp_path: Path):
+    """Newer bundle version must produce a clear upgrade message (R3 fix)."""
+    import json
+    bundle = tmp_path / "future_bundle"
+    bundle.mkdir()
+    future = {
+        "sofar_bundle_version": 99,
+        "sofar_version": "0.99.0",
+        "base_model": "gpt2",
+        "files": {
+            "model_dir": "model",
+            "channel_map": "channel_map.json",
+            "adapter_state": "sofar_adapters.pt",
+        },
+    }
+    (bundle / _MANIFEST_NAME).write_text(json.dumps(future), encoding="utf-8")
+    with pytest.raises(ValueError, match="newer than this"):
+        from_pretrained(bundle)
+
+
+def test_compute_fidelity_score_rejects_d_model_mismatch():
+    """Fidelity must give a clean error on d_model mismatch (R3 fix)."""
+    from sofar.benchmarks import compute_fidelity_score
+    h_a = np.random.randn(4, 16).astype(np.float32)
+    h_b = np.random.randn(4, 32).astype(np.float32)
+    with pytest.raises(ValueError, match="d_model axis"):
+        compute_fidelity_score(h_a, h_b)
