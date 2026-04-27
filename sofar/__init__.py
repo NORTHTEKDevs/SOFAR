@@ -41,7 +41,7 @@ from sofar.corpora import (
 )
 from sofar.export import export_bundle, from_pretrained
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 __all__ = [
     # mapper
     "ChannelMap",

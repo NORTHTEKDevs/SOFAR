@@ -9,6 +9,41 @@ versioning follows [SemVer](https://semver.org).
 
 ---
 
+## [0.4.1] — 2026-04-27
+
+### Added
+
+- **`tests/test_public_api_smoke.py`** — 85 parameterized meta-tests
+  introspecting `sofar.__all__` and `sofar.benchmarks.__all__`. Every
+  public export now has a forced instantiation/call probe. The
+  `test_every_export_in_all_has_a_probe` forcing function fails the test
+  suite if a future contributor adds an export to `__all__` without a
+  paired probe — converting "remember to test new exports" from
+  discipline into compile-time enforcement.
+
+### Fixed
+
+- **`EntropyAdaptiveGate` shipping broken since v0.2.0** — `encoder.py`
+  used `math.log` without `import math`, causing every `forward()` call
+  to NameError-crash. Untested public export caught by R4 BSHR audit;
+  fixed via the missing import + 3 dedicated unit tests.
+- **Stale `patch_llama.py` references** — R3 renamed the example to
+  `compare_baseline_vs_sofar.py`; `README.md:819` and
+  `.github/PULL_REQUEST_TEMPLATE.md:27` still pointed at the old name.
+
+### Audit history note
+
+R5 audit: 0 production bugs found (the meta-test made the dominant
+"untested public export" class structurally impossible to ship). R6
+audit: 0 production bugs (this CHANGELOG entry itself was the only LOW
+finding — meta-finding the doc was stale).
+
+### Public API surface
+
+28 + 4 (sub-package) = **32** total public symbols, all probed.
+
+---
+
 ## [0.4.0] — 2026-04-26
 
 ### Added
