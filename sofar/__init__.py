@@ -1,11 +1,19 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
 """SOFAR: bio-inspired acoustic geometry routing for transformers."""
+
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 
 from sofar.mapper import (
     ChannelMap,
     LayerChannels,
+    available_scoring_formulas,
     map_channels,
     score_channel,
 )
@@ -41,11 +49,18 @@ from sofar.corpora import (
 )
 from sofar.export import export_bundle, from_pretrained
 
-__version__ = "0.4.1"
+# Single source of truth: pyproject.toml [project].version. Falls back
+# to a sentinel when running from an uninstalled checkout (no metadata
+# resolvable).
+try:
+    __version__ = _pkg_version("sofar")
+except PackageNotFoundError:
+    __version__ = "0.0.0+source"
 __all__ = [
     # mapper
     "ChannelMap",
     "LayerChannels",
+    "available_scoring_formulas",
     "map_channels",
     "score_channel",
     # encoder

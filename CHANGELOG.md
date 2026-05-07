@@ -1,11 +1,26 @@
 # SOFAR Changelog
 
-> **CONFIDENTIAL - PATENT PENDING.** Versioned history for licensees.
-> See [`LICENSE`](./LICENSE) and [`PATENT_NOTES.md`](./PATENT_NOTES.md).
+> Versioned history. See [`LICENSE`](./LICENSE) (Apache-2.0).
 
 All notable changes to SOFAR are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) loosely;
 versioning follows [SemVer](https://semver.org).
+
+---
+
+## [0.5.0] — 2026-05-06
+
+### Changed
+
+- **Open-sourced under Apache License 2.0.** SOFAR was previously developed
+  under a proprietary license; v0.5.0 relicenses the entire codebase under
+  Apache-2.0. All confidential headers replaced with the standard Apache
+  copyright header. Commercial-tier documentation
+  (`PRICING.md`, `SALES.md`, `LICENSING.md`, `CONTACT.md`) and the
+  internal-only `PATENT_NOTES.md` removed.
+- **Added `CONTRIBUTING.md`** with the strict-warning + 100%-coverage
+  contribution bar.
+- **Added `NOTICE`** per Apache-2.0 attribution requirements.
 
 ---
 
@@ -63,7 +78,6 @@ finding — meta-finding the doc was stale).
 - **Code calibration corpus rewritten** to use "lead with the answer"
   framing (matching legal/medical patterns). Final loss on a 16-example
   GPT-2 training run improved from 1.69 → 0.30 — a 5.6× tightening.
-- **PATENT_NOTES.md disclosure log** updated through v0.4.0.
 
 ### Security
 
@@ -125,13 +139,8 @@ finding — meta-finding the doc was stale).
 - **`sofar train` CLI subcommand**.
 - **`examples/run_demo.py`** — three-way benchmark harness (baseline /
   SOFAR-untrained / SOFAR-trained) with auto-generated `BENCHMARKS.md`.
-- **`PRICING.md`** — four commercial tiers (Research $4.9k, Team $24k,
-  Enterprise $120k, Custom).
-- **`LICENSING.md`** — detailed terms per tier (use rights,
-  confidentiality, termination, audit, customer-facing branding rules).
-- **`EVAL_GUIDE.md`** — four-step prospect evaluation protocol with
-  concrete pass thresholds and failure modes.
-- **`CONTACT.md`** — founder-direct sales path.
+- **`EVAL_GUIDE.md`** — four-step evaluation protocol with concrete
+  pass thresholds and failure modes.
 - **`EntropyAdaptiveGate`** — alternative band-fusion module that shifts
   weight toward LOW-band when attention entropy is high (acoustic
   metaphor analogue: fog horns).
@@ -193,8 +202,6 @@ finding — meta-finding the doc was stale).
   multi-hop, fidelity. JSON results + auto-generated markdown report.
 - **CLI** (`sofar`): `map`, `patch`, `bench`, `report` subcommands.
 - **22 tests**, strict-warnings clean.
-- **IP hygiene**: confidentiality header on every `.py`,
-  `PATENT_NOTES.md` with disclosure log, proprietary `LICENSE`.
 
 ### Public API surface
 

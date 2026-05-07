@@ -1,6 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
 """
 SOFAR Command-Line Interface
 ============================
@@ -21,7 +26,11 @@ import json
 import sys
 from pathlib import Path
 
-from sofar.mapper import ChannelMap, map_channels
+from sofar.mapper import (
+    ChannelMap,
+    available_scoring_formulas,
+    map_channels,
+)
 from sofar.attention import patch as sofar_patch
 from sofar.export import export_bundle
 from sofar.training import (
@@ -86,11 +95,17 @@ def _parse_context_lengths(spec: str) -> list[int]:
 def cmd_map(args: argparse.Namespace) -> int:
     model = _load_model(args.model)
     channel_map = map_channels(
-        model, model_name=args.model, top_k=args.top_k
+        model,
+        model_name=args.model,
+        top_k=args.top_k,
+        formula=args.scoring_formula,
     )
     out = Path(args.output) if args.output else Path(f"{_safe(args.model)}_channels.json")
     channel_map.save(out)
-    print(f"Saved ChannelMap ({channel_map.num_layers} layers, d={channel_map.d_model}) -> {out}")
+    print(
+        f"Saved ChannelMap ({channel_map.num_layers} layers, "
+        f"d={channel_map.d_model}, formula={channel_map.scoring_formula}) -> {out}"
+    )
     return 0
 
 
@@ -100,14 +115,14 @@ def cmd_patch(args: argparse.Namespace) -> int:
     patched = sofar_patch(
         model, channel_map, rank=args.rank,
         top_k_directions=args.top_k, seed=args.seed,
+        use_frequency_encoder=args.use_encoder,
     )
     out = Path(args.output) if args.output else Path(f"{_safe(args.model)}-sofar")
     out.mkdir(parents=True, exist_ok=True)
     patched.save_pretrained(out)
-    # Persist the adapter state separately (save_pretrained won't catch it)
-    import torch
-
-    torch.save(patched.sofar_adapters.state_dict(), out / "sofar_adapters.pt")
+    # Persist the adapter state via the canonical helper so any future
+    # schema metadata (ranks, top_k, encoder presence) propagates here.
+    save_adapter_checkpoint(patched, out / "sofar_adapters.pt")
     channel_map.save(out / "channel_map.json")
     print(f"Patched model saved -> {out}")
     return 0
@@ -123,6 +138,7 @@ def cmd_train(args: argparse.Namespace) -> int:
         model, channel_map, rank=args.rank,
         top_k_directions=args.top_k, seed=args.seed,
         freeze_base=True,
+        use_frequency_encoder=args.use_encoder,
     )
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     corpus = make_synthetic_corpus(
@@ -165,6 +181,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         model, channel_map, rank=args.rank,
         top_k_directions=args.top_k, seed=args.seed,
         freeze_base=True,
+        use_frequency_encoder=args.use_encoder,
     )
     if args.adapter:
         load_adapter_checkpoint(patched, args.adapter)
@@ -181,15 +198,45 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
-    from sofar.benchmarks import run_benchmark
+    from sofar.benchmarks import _SUITE_DISPATCH, run_benchmark
+
+    # Validate suite names BEFORE loading the model. A typo in --suite
+    # used to trigger a multi-GB HuggingFace weight download just to
+    # produce a "unknown suite" error after several minutes of waiting.
+    suites = [s.strip() for s in args.suite.split(",") if s.strip()]
+    if not suites:
+        print("error: --suite must specify at least one suite", file=sys.stderr)
+        return 2
+    unknown = [s for s in suites if s not in _SUITE_DISPATCH]
+    if unknown:
+        print(
+            f"error: unknown suite(s) {unknown}; expected one of "
+            f"{sorted(_SUITE_DISPATCH)}",
+            file=sys.stderr,
+        )
+        return 2
 
     model = _load_model(args.model)
     lengths = _parse_context_lengths(args.context_lengths)
-    suites = [s.strip() for s in args.suite.split(",") if s.strip()]
 
     if args.patched and args.channel_map:
         channel_map = ChannelMap.load(args.channel_map)
-        model = sofar_patch(model, channel_map, rank=args.rank, seed=args.seed)
+        # Print the active config so train->bench config drift (different
+        # --top-k, encoder flag, scoring formula) is visible up-front
+        # rather than buried in a quietly-different accuracy number.
+        print(
+            f"[sofar.bench] patching: rank={args.rank} "
+            f"top_k={args.top_k} use_encoder={args.use_encoder} "
+            f"channel_map.scoring_formula={channel_map.scoring_formula!r}"
+        )
+        model = sofar_patch(
+            model, channel_map,
+            rank=args.rank,
+            top_k_directions=args.top_k,
+            seed=args.seed,
+            freeze_base=True,
+            use_frequency_encoder=args.use_encoder,
+        )
 
     results = run_benchmark(
         model,
@@ -287,7 +334,20 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def _safe(name: str) -> str:
-    return name.replace("/", "_").replace(":", "_")
+    """Sanitise a model identifier into a single filesystem-safe segment.
+
+    Replaces all path-separators (``/``, ``\\``) and Windows drive
+    qualifier (``:``) with underscores so the default output filename
+    never crosses directory boundaries. Pre-R10 the function only
+    replaced ``/`` and ``:``; on Windows this allowed
+    ``--model "..\\..\\foo"`` to produce a default output path that
+    resolved outside the current working directory.
+    """
+    return (
+        name.replace("/", "_")
+        .replace("\\", "_")
+        .replace(":", "_")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +368,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--output", help="Output ChannelMap JSON path.")
     p_map.add_argument("--top-k", type=_positive_int, default=None,
                        help="Keep only the top-K directions per layer.")
+    p_map.add_argument(
+        "--scoring-formula",
+        default="default/v0",
+        choices=available_scoring_formulas(),
+        help="Scoring profile: variance / entropy / alignment weights. "
+             "Use to A/B alternative formulas against the published v0 default.",
+    )
     p_map.set_defaults(func=cmd_map)
 
     # patch
@@ -321,6 +388,11 @@ def _build_parser() -> argparse.ArgumentParser:
                          help="Number of top directions to feed adapter.")
     p_patch.add_argument("--seed", type=int, default=None,
                          help="Seed torch RNG for deterministic LoRA init.")
+    p_patch.add_argument(
+        "--use-encoder", action="store_true",
+        help="Wire FrequencyLayeredEncoder onto the first transformer "
+             "block (opt-in; default off to match published baseline).",
+    )
     p_patch.set_defaults(func=cmd_patch)
 
     # train
@@ -339,6 +411,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--max-length", type=_positive_int, default=512)
     p_train.add_argument("--log-every", type=int, default=25)
     p_train.add_argument("--seed", type=int, default=0)
+    p_train.add_argument(
+        "--use-encoder", action="store_true",
+        help="Wire FrequencyLayeredEncoder and train it alongside the "
+             "LoRA adapter (opt-in; default off).",
+    )
     p_train.set_defaults(func=cmd_train)
 
     # export
@@ -357,6 +434,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--seed", type=int, default=42)
     p_export.add_argument("--notes", default=None,
                           help="Free-text notes embedded in manifest.")
+    p_export.add_argument(
+        "--use-encoder", action="store_true",
+        help="Re-apply FrequencyLayeredEncoder when re-patching for the "
+             "bundle; required when the trained adapter expects encoder "
+             "outputs at attention input.",
+    )
     p_export.set_defaults(func=cmd_export)
 
     # bench
@@ -371,12 +454,20 @@ def _build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--context-lengths", default="4096,16384",
                          help="Comma-separated token budgets.")
     p_bench.add_argument("--rank", type=_positive_int, default=8)
+    p_bench.add_argument("--top-k", type=_positive_int, default=4,
+                         help="Number of top directions to feed adapter "
+                              "(must match training; default 4).")
     p_bench.add_argument("--seed", type=int, default=0)
     p_bench.add_argument("--samples", type=_positive_int, default=None,
                          help="Samples per needle/multihop config "
                               "(defaults to 16; bump to 32+ for publishable runs).")
     p_bench.add_argument("--output", default="results",
                          help="Output directory for result JSON.")
+    p_bench.add_argument(
+        "--use-encoder", action="store_true",
+        help="Wire FrequencyLayeredEncoder during patching (must match "
+             "how the model was trained / exported).",
+    )
     p_bench.set_defaults(func=cmd_bench)
 
     # report
@@ -398,5 +489,5 @@ def main(argv: list[str] | None = None) -> int:
     return args.func(args)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())

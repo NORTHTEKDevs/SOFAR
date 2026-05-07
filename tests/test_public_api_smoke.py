@@ -1,4 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
 """Public API smoke test — every entry in sofar.__all__ must be callable.
 
 This test exists structurally to prevent the "untested public export"
@@ -152,10 +159,17 @@ def _is_callable(name: str) -> bool:
 
 # Map every entry in __all__ to a probe (either a direct probe function
 # or a "must be importable + callable" check for model-dependent APIs).
+def _probe_available_scoring_formulas() -> Any:
+    formulas = sofar.available_scoring_formulas()
+    assert isinstance(formulas, list) and "default/v0" in formulas
+    return formulas
+
+
 _PROBES: dict[str, Callable[[], Any] | None] = {
-    "ChannelMap":              _probe_ChannelMap,
-    "LayerChannels":           _probe_LayerChannels,
-    "BeamMode":                _probe_BeamMode,
+    "ChannelMap":                  _probe_ChannelMap,
+    "LayerChannels":               _probe_LayerChannels,
+    "available_scoring_formulas":  _probe_available_scoring_formulas,
+    "BeamMode":                    _probe_BeamMode,
     "TrainingConfig":          _probe_TrainingConfig,
     "TrainingResult":          _probe_TrainingResult,
     "CalibrationExample":      _probe_CalibrationExample,

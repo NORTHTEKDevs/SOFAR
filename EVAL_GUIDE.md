@@ -1,33 +1,27 @@
 # SOFAR Evaluation Guide
 
-> Designed for technical buyers comparing SOFAR against status-quo
-> long-context approaches. Should give your ML lead enough to run a
-> credible bake-off in 1-3 weeks.
-
-This guide describes how a prospective licensee should evaluate SOFAR:
-what to measure, what numbers count as good, what failure modes to look
-for, and how to talk to your team about whether the bet is worth making.
+How to evaluate SOFAR against status-quo long-context approaches: what
+to measure, what numbers count as good, and what failure modes to watch
+for during a bake-off.
 
 ---
 
 ## Step 1 — Run the demo (60 minutes)
 
 ```bash
-git clone https://github.com/NORTHTEKDevs/SOFAR.git   # access granted post-NDA
-cd SOFAR
 pip install -e .
 python examples/run_demo.py --model gpt2 --quick
 ```
 
 This runs end-to-end on CPU in ~90 seconds and emits
-`results/demo/BENCHMARKS.md` with numbers similar to ours
-(see [reference benchmarks](./results/full/BENCHMARKS.md)).
+`results/demo/BENCHMARKS.md` with numbers similar to the reference
+benchmarks at [`results/full/BENCHMARKS.md`](./results/full/BENCHMARKS.md).
 
 Expected output: needle accuracy goes from 0% baseline → 25-45% with the
 trained adapter at 256-768 token contexts on GPT-2-small. If your run
-deviates by more than ±15 percentage points from those, something in your
+deviates by more than ±15 percentage points, something in your
 environment is off (different transformers version, different tokeniser
-defaults). Email us before drawing conclusions.
+defaults).
 
 ---
 
@@ -110,19 +104,114 @@ deployment.
 
 ---
 
+## Strategic constants — what's a default, what's been tuned
+
+Three knobs in SOFAR are seeded from a single GPT-2 sweep, not from a
+broad ablation. If your numbers don't match ours on a different model,
+these are the first places to swap before concluding SOFAR doesn't fit.
+
+| Knob | Default | Where | A/B knob |
+|---|---|---|---|
+| Channel scoring weights | `(0.55, 0.20, 0.25)` for `(variance, entropy, alignment)` | `score_channel` in `sofar/mapper.py` | `sofar map --scoring-formula <profile>` — choices: `default/v0`, `variance-only`, `alignment-only`, `entropy-only`, `uniform` |
+| Beam-mode thresholds | `alignment > 0.45 -> TRACK`; `depth_fraction < 0.65 -> SWEEP`; else `FOCUS` | `select_beam_mode` in `sofar/attention.py` | edit constants directly; per-head selector planned for v0.5 |
+| Fidelity weighting | `tau = seq_len / 4` (exponential late-position emphasis) | `compute_fidelity_score` in `sofar/benchmarks/fidelity.py` | edit `tau` directly; alternative formulations listed in the function's research note |
+
+**Practical bake-off recipe:** on your model, run `sofar map ... --scoring-formula
+variance-only` and `--scoring-formula alignment-only` alongside the
+default, then compare needle accuracy at your target context length.
+If `default/v0` is not the best of the three, train your adapter on the
+winning profile and re-bench.
+
+## FrequencyLayeredEncoder — opt-in research module
+
+SOFAR's third mechanism (the LOW/MID/HIGH band encoder) is **opt-in**
+via `--use-encoder` on the CLI or `use_frequency_encoder=True` in
+`sofar.patch()`. It is OFF by default to keep the published baseline
+benchmark numbers reproducible. Enable it explicitly when you want to
+exercise all three SOFAR mechanisms end-to-end:
+
+```bash
+sofar patch  gpt2 cm.json --use-encoder
+sofar train  gpt2 cm.json --use-encoder --epochs 3
+sofar bench  gpt2 --patched --channel-map cm.json --use-encoder
+sofar export gpt2 cm.json --output bundle/ --use-encoder
+```
+
+The encoder presence is recorded in the bundle manifest, so
+`from_pretrained()` re-applies it automatically without an explicit
+flag at load time. Mixing trained-with-encoder weights into a
+patched-without-encoder model is refused at load time rather than
+silently degrading.
+
+**Identity-at-init caveat (v0.4.1):** the LoRA adapter is
+zero-initialised, so a freshly patched, untrained model with
+`use_frequency_encoder=False` is bit-identical to the baseline. The
+encoder, by contrast, uses random `nn.Linear` initialisations - an
+untrained `use_frequency_encoder=True` model will produce different
+logits from the baseline before any training. Train the encoder +
+adapter together via `sofar train ... --use-encoder` before drawing
+comparisons, and never report "untrained SOFAR-with-encoder" numbers
+as a baseline degradation: that gap is initialisation noise, not
+SOFAR's effect.
+
+## Inference-latency characterisation (measure these, don't guess)
+
+SOFAR adds a per-layer adapter hook + (optional) a per-prefill encoder
+hook. Concrete CPU latency overhead measured against a 124M-class
+GPT-2 stack (`n_layer=8, n_embd=256`) on a 64-token prefill, untrained
+weights:
+
+| Variant | Prefill (seq=64) latency | Cache-cont (seq=1) latency |
+|---|---|---|
+| baseline (no SOFAR) | reference | reference |
+| +adapter, *untrained* (identity-at-init fast path active) | ≈ 0% | ≈ 0% |
+| +adapter, **trained** (LoRA + beam non-zero) | ≈ +60% | ≈ +60% |
+| +encoder + adapter, **trained** | ≈ +90% (prefill only) | ≈ +60% |
+
+**Read this carefully:** the +60% is on CPU where torch dispatch
+dominates the absolute time. On GPU the relative overhead drops
+sharply because the baseline forward becomes attention-quadratic and
+the adapter's small ops are dwarfed by the base model's matmuls. We
+do not publish GPU numbers ourselves until we have hardware-matched
+evaluation; **measure on YOUR target hardware before signing**.
+
+The encoder is FREE during the cache-continuation phase of
+`model.generate()` because the encoder hook fires only on the first
+transformer block, and that block's input during cache-cont is a
+single-token tensor that flows through the encoder in microseconds.
+The +30% encoder overhead seen on prefill is paid once per request,
+not per token.
+
+The identity-at-init fast path means an UNTRAINED adapter inserts no
+measurable latency: lora_up = 0 and beam_gate = 0 both shortcircuit
+to a zero delta with no per-layer math. This makes the LoRA-convention
+"untrained adapter is exact identity" promise also a *performance*
+guarantee, not just a numerical one.
+
+**Memory overhead:** the adapter adds `n_layer × (rank × d_model × 2 +
+top_k × d_model + 2)` parameters. For `n_layer=8, rank=8, d=256, top_k=4`
+that is 8 × (8·256·2 + 4·256 + 2) ≈ 41k parameters - 0.03% of the base
+124M-param GPT-2 footprint. The encoder adds ~3·d_model² = 200k params
+for d_model=256 (similar fraction).
+
 ## Failure modes to watch for
 
 These are the patterns we've seen in our own testing. Catching them in
 evaluation prevents late-stage surprises.
 
-### `.generate()` with KV cache softens the effect
+### `.generate()` with KV cache softens the *signal*, not the *cost*
 
-During autoregressive generation with `use_cache=True`, the adapter sees
-single-token hidden states after prefill. The beam-steering envelope
-degenerates on length-1 inputs, so the effect is concentrated in the
-prefill pass. **Mitigation**: evaluate using teacher-forced forward
-passes for headline numbers; report `.generate()` numbers separately as
-"deployed" performance.
+During autoregressive generation with `use_cache=True`, the adapter
+sees single-token hidden states after prefill. The beam-steering
+envelope degenerates on length-1 inputs, so the *accuracy effect* is
+concentrated in the prefill pass. **Mitigation**: evaluate using
+teacher-forced forward passes for headline numbers; report
+`.generate()` numbers separately as "deployed" performance.
+
+(The encoder, by contrast, adds NO per-token cost during cache-cont -
+see the latency table above. The earlier note about "encoder runs
+every step" is empirically wrong; the cache-cont overhead is
+dominated by the per-layer LoRA hooks, not the encoder.)
 
 ### Architecture drift between mapper and patch
 
@@ -146,27 +235,15 @@ present, raise `--bench-samples` to 32 minimum and report standard errors.
 
 ---
 
-## Talking to your team
+## Questions worth asking before adopting
 
-Three questions worth pushing on internally before signing:
-
-1. **"Would the same outcome be achievable with just RAG?"** For some
+1. **Would the same outcome be achievable with just RAG?** For some
    tasks (factoid retrieval over a fixed corpus), yes. SOFAR is most
-   defensible on tasks where the relevant context is the *current
+   useful on tasks where the relevant context is the *current
    conversation / document*, not retrievable knowledge.
-2. **"Are we paying for IP or for a service?"** SOFAR is IP licensing.
-   The patent claims, the trained adapters, and the integration support
-   are what you're buying. If your team treats it as a hosted service,
-   you'll be disappointed.
-3. **"What's our exit if it doesn't work?"** All paid tiers include a
-   30-day evaluation window with credit toward the annual fee. If the
-   numbers from Step 4 above don't justify the spend, don't sign.
-
----
-
-## Talk to us
-
-`kristian@northtek.io` — direct email to the founder. We respond
-personally to all evaluation requests. The "Schedule a demo" link is
-deliberately not here; we'd rather you run the demo yourself first and
-come to the call with numbers.
+2. **What's the realistic latency budget?** SOFAR adds ~60% inference
+   overhead on CPU for trained adapters. On GPU the relative cost is
+   smaller. Measure on your target hardware before committing.
+3. **What's the smallest model that works?** Run the recipe on the
+   smallest member of your model family first; if the lift isn't
+   visible there, it's unlikely to scale up cleanly.

@@ -1,4 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
 """Lifecycle tests: patch/unpatch/re-patch + determinism + grad freeze + CLI validators."""
 
 from __future__ import annotations
@@ -9,7 +16,7 @@ import torch
 transformers = pytest.importorskip("transformers")
 
 from sofar import patch, unpatch, map_channels
-from sofar.cli import _parse_context_lengths, _positive_int
+from sofar.cli import _parse_context_lengths, _positive_int, _safe as _cli_safe
 
 
 @pytest.fixture(scope="module")
@@ -183,3 +190,83 @@ def test_cli_context_lengths_parser():
         _parse_context_lengths("512,-1024")
     with pytest.raises(argparse.ArgumentTypeError):
         _parse_context_lengths("512,abc")
+
+
+def test_patch_rejects_channel_map_with_wrong_d_model(tiny_gpt2):
+    """R10 L10-2: pre-R10 a ChannelMap with the wrong ``d_model`` was
+    accepted by ``patch()``; failure was deferred to the first forward
+    pass and surfaced as a cryptic
+    ``RuntimeError: inconsistent tensor size`` from inside the hook.
+
+    Now the mismatch is rejected at patch time with a fix-it message."""
+    import numpy as np
+
+    from sofar.attention import patch
+    from sofar.mapper import ChannelMap, LayerChannels
+
+    bogus = ChannelMap(
+        model_name="gpt2", architecture="gpt2",
+        num_layers=2, d_model=99,  # tiny_gpt2 has d_model=32
+        layers=[
+            LayerChannels(
+                layer_idx=i,
+                directions=np.zeros((4, 99), dtype=np.float32),
+                scores=np.zeros(4, dtype=np.float32),
+                singular_values=np.zeros(4, dtype=np.float32),
+            )
+            for i in range(2)
+        ],
+    )
+    with pytest.raises(ValueError, match="d_model"):
+        patch(tiny_gpt2, bogus, rank=4, top_k_directions=4, seed=0)
+
+
+def test_patch_with_encoder_breaks_identity_at_init(tiny_gpt2):
+    """R10 L10-3: the LoRA adapter is identity at init (zero LoRA up +
+    zero beam_gate), but the FrequencyLayeredEncoder uses random
+    nn.Linear inits and DOES alter hidden states from step 0. Lock in
+    that behaviour so a future contributor does not accidentally
+    regress to "encoder also identity at init", which would silently
+    break the trained-encoder benchmarks."""
+    import torch
+
+    from sofar.attention import patch, unpatch
+    from sofar.mapper import map_channels
+
+    input_ids = torch.randint(0, 64, (1, 8))
+    with torch.no_grad():
+        baseline = tiny_gpt2(input_ids=input_ids).logits.clone()
+
+    cm = map_channels(tiny_gpt2, top_k=8)
+    patched = patch(
+        tiny_gpt2, cm, rank=4, top_k_directions=4,
+        seed=0, use_frequency_encoder=True,
+    )
+    try:
+        with torch.no_grad():
+            after = patched(input_ids=input_ids).logits
+        diff = (baseline - after).abs().max().item()
+        # By DESIGN, encoder is randomly initialised so logits MUST diverge.
+        assert diff > 1e-4, (
+            "use_frequency_encoder=True should NOT be identity at init "
+            f"(this is documented behaviour); got diff={diff}"
+        )
+    finally:
+        unpatch(patched)
+
+
+def test_cli_safe_strips_path_separators_on_both_platforms():
+    """R10 M10-1: ``_safe`` must collapse forward slashes, backslashes,
+    and colons so the default output filename never crosses directory
+    boundaries even on Windows where ``\\`` is a path separator."""
+    assert _cli_safe("org/model") == "org_model"
+    assert _cli_safe("org:tag") == "org_tag"
+    # Forward-slash traversal collapses to a single segment.
+    assert "/" not in _cli_safe("../../etc/passwd")
+    # Backslash traversal must also collapse - pre-R10 the function left
+    # backslashes intact and Path() resolved out of CWD on Windows.
+    assert "\\" not in _cli_safe("..\\..\\etc\\passwd")
+    # Mixed separators all flatten.
+    assert _cli_safe("a/b\\c:d") == "a_b_c_d"
+    # Unicode passes through untouched.
+    assert _cli_safe("org/モデル") == "org_モデル"

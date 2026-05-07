@@ -1,6 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / Northtek / NORTHTEKDevs
 """
 Training pipeline for the SOFAR beam-steering adapter.
 
@@ -28,10 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-import numpy as np
 import torch
 from torch import nn
-import torch.nn.functional as F
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +203,18 @@ def _encode_example(
     The labels mask out everything except the target so the loss only
     measures next-token prediction on the answer tokens.
     """
+    if not example.target:
+        # An empty target produces an all-masked label sequence; the
+        # forward pass then computes loss over zero prediction tokens
+        # and silently performs a no-op training step. Reject up front
+        # so a malformed corpus surfaces as a corpus error, not as
+        # mysterious "training did nothing" symptoms.
+        raise ValueError(
+            f"CalibrationExample has empty target (category="
+            f"{example.category!r}); each training example must have a "
+            "non-empty target string for cross-entropy to have any "
+            "tokens to score."
+        )
     prompt_ids = tokenizer.encode(
         example.prompt, add_special_tokens=False, return_tensors="pt"
     )[0]
@@ -258,6 +273,10 @@ def train_adapter(
         tokenizer.pad_token = tokenizer.eos_token
 
     adapter_params = list(patched_model.sofar_adapters.parameters())
+    # When patch(use_frequency_encoder=True) was used, the encoder is a
+    # second SOFAR module that should train alongside the LoRA adapter.
+    if hasattr(patched_model, "sofar_encoder"):
+        adapter_params += list(patched_model.sofar_encoder.parameters())
     if not adapter_params:
         raise RuntimeError("no trainable adapter parameters found")
 
@@ -268,6 +287,8 @@ def train_adapter(
     # Force adapter modules into train mode; keep base model in eval.
     patched_model.eval()
     patched_model.sofar_adapters.train()
+    if hasattr(patched_model, "sofar_encoder"):
+        patched_model.sofar_encoder.train()
 
     losses: list[float] = []
     initial_loss = math.nan
@@ -290,6 +311,23 @@ def train_adapter(
 
             out = patched_model(input_ids=input_ids, labels=labels)
             loss = out.loss
+            if loss is None:
+                # Some HuggingFace model variants (or models wrapped by
+                # third-party tooling) skip the loss computation when
+                # they do not recognise ``labels``. Pre-R28 the next
+                # line surfaced this as a cryptic ``AttributeError:
+                # 'NoneType' object has no attribute 'detach'`` from
+                # inside the training loop, which gave the user no
+                # path to remediation.
+                raise RuntimeError(
+                    f"model forward at step {step} returned loss=None; "
+                    "the host model is not computing a labels-driven "
+                    "loss. Common causes: model class doesn't accept "
+                    "labels, custom forward override, or a wrapper "
+                    "that strips the loss. Use a standard "
+                    "AutoModelForCausalLM, or pre-compute loss yourself "
+                    "and call optim.step manually."
+                )
             loss_val = float(loss.detach().cpu().item())
             # Abort early on NaN/Inf loss - continuing would corrupt every
             # subsequent step's gradients without surfacing the failure.
@@ -338,19 +376,107 @@ def train_adapter(
 
 
 def save_adapter_checkpoint(patched_model: nn.Module, path: str | Path) -> None:
-    """Persist the SOFAR adapter state_dict to ``path`` (`.pt`)."""
-    if not hasattr(patched_model, "sofar_adapters"):
+    """Persist the SOFAR adapter (and encoder, if present) state to ``path``.
+
+    File format is a flat dict with namespaced keys so the legacy
+    "raw adapter state_dict" callers (pre-encoder support) still load
+    cleanly via the legacy fallback in :func:`load_adapter_checkpoint`.
+    """
+    if (
+        not hasattr(patched_model, "sofar_adapters")
+        or patched_model.sofar_adapters is None
+    ):
+        # Catch BOTH the unpatched case (no attribute) AND the
+        # post-mutation case where a caller manually set the attribute
+        # to None or otherwise cleared it. Pre-R26 the latter raised a
+        # cryptic ``AttributeError: 'NoneType' object has no attribute
+        # 'state_dict'`` from inside the helper.
         raise RuntimeError("model has no sofar_adapters - nothing to save")
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(patched_model.sofar_adapters.state_dict(), target)
+    payload: dict[str, Any] = {
+        "sofar_checkpoint_version": 2,
+        "adapters": patched_model.sofar_adapters.state_dict(),
+    }
+    if hasattr(patched_model, "sofar_encoder"):
+        payload["encoder"] = patched_model.sofar_encoder.state_dict()
+    torch.save(payload, target)
 
 
 def load_adapter_checkpoint(patched_model: nn.Module, path: str | Path) -> None:
-    """Load adapter state_dict from ``path`` into a freshly patched model."""
+    """Load adapter (and encoder, if bundled) state into a freshly patched model.
+
+    Accepts both the v2 namespaced payload (written by current
+    :func:`save_adapter_checkpoint`) and the legacy v1 raw state_dict
+    layout from pre-encoder builds, so old checkpoints continue to load.
+    """
     if not hasattr(patched_model, "sofar_adapters"):
         raise RuntimeError(
             "model has no sofar_adapters - call sofar.patch() before loading"
         )
     state = torch.load(Path(path), map_location="cpu", weights_only=True)
-    patched_model.sofar_adapters.load_state_dict(state)
+    if isinstance(state, dict) and "adapters" in state and "sofar_checkpoint_version" in state:
+        _load_adapter_state_compat(
+            patched_model.sofar_adapters, state["adapters"],
+        )
+        encoder_state = state.get("encoder")
+        model_has_encoder = hasattr(patched_model, "sofar_encoder")
+        if encoder_state is not None and model_has_encoder:
+            patched_model.sofar_encoder.load_state_dict(encoder_state)
+        elif encoder_state is not None and not model_has_encoder:
+            raise RuntimeError(
+                "checkpoint contains encoder state but model was patched "
+                "without use_frequency_encoder=True; re-patch with the "
+                "encoder enabled or load a non-encoder checkpoint"
+            )
+        elif encoder_state is None and model_has_encoder:
+            # Symmetric to the previous branch: a no-encoder checkpoint
+            # carries adapter weights trained against RAW hidden states.
+            # Loading those into an encoder-patched model would couple
+            # them with random encoder outputs, producing logits that
+            # match neither the trained nor the untrained model. Refuse
+            # rather than silently produce a half-broken hybrid.
+            raise RuntimeError(
+                "checkpoint has no encoder state but model was patched "
+                "with use_frequency_encoder=True; the adapter weights "
+                "were trained against raw hidden states and will not "
+                "compose correctly with a fresh-init encoder. Re-patch "
+                "without encoder, or load a checkpoint that includes "
+                "encoder state."
+            )
+    else:
+        # Legacy v1: raw nn.ModuleList state_dict.
+        # The same warning applies: a v1 (pre-encoder) checkpoint into
+        # an encoder-patched model is a configuration mistake.
+        if hasattr(patched_model, "sofar_encoder"):
+            raise RuntimeError(
+                "legacy v1 (no-encoder) checkpoint cannot be loaded "
+                "into a model patched with use_frequency_encoder=True; "
+                "re-patch without encoder."
+            )
+        _load_adapter_state_compat(patched_model.sofar_adapters, state)
+
+
+def _load_adapter_state_compat(
+    adapters: nn.Module, ckpt_state: dict[str, torch.Tensor]
+) -> None:
+    """Load ``ckpt_state`` into ``adapters``, injecting init defaults for
+    keys present in the live module but missing from the checkpoint.
+
+    This is the v0.4.2 backward-compatibility shim: pre-v0.4.2 adapters
+    did not have a ``direction_mix`` parameter (the misleading
+    ``top_k_directions`` parameter was effectively top-1). Now that the
+    adapter consumes all k directions via a learnable mixture, old
+    checkpoints lack the new key. We populate the missing key from the
+    live module's freshly-initialised value (one-hot on direction[0]),
+    which makes the loaded adapter behave bit-identically to the
+    pre-v0.4.2 implementation.
+    """
+    live_state = adapters.state_dict()
+    merged = dict(ckpt_state)
+    for k, v in live_state.items():
+        if k not in merged:
+            merged[k] = v
+    # ``strict=True`` then catches any UNKNOWN keys (e.g. corruption
+    # introduced by a malicious or mistaken third-party tool).
+    adapters.load_state_dict(merged, strict=True)

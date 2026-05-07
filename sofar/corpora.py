@@ -1,6 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / Northtek / NORTHTEKDevs
 """
 Domain-specific calibration corpora for SOFAR adapter training.
 
@@ -22,7 +27,6 @@ Each function returns ``list[CalibrationExample]`` compatible with
 from __future__ import annotations
 
 import random
-import string
 from typing import Callable
 
 from sofar.training import CalibrationExample
@@ -35,7 +39,7 @@ from sofar.training import CalibrationExample
 
 _CONTRACT_PARTIES = [
     ("Acme Industries Inc.", "Buyer"),
-    ("Northtek LLC", "Vendor"),
+    ("Cascade Trading LLC", "Vendor"),
     ("Alpine Holdings", "Lessor"),
     ("Coastal Logistics", "Carrier"),
     ("Meridian Capital", "Lender"),

@@ -1,6 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
 """SOFAR benchmark suite: long-context coherence evaluation."""
 
 from __future__ import annotations
@@ -66,7 +71,16 @@ class BenchmarkResults:
         }
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(
+        """Write the JSON serialisation of these results to ``path``.
+
+        Creates parent directories as needed so first-time benchmark
+        runs do not fail when ``results/`` does not yet exist; matches
+        the parent-creation convention of ChannelMap.save and
+        save_adapter_checkpoint (R42 consistency fix).
+        """
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
             json.dumps(self.to_json(), indent=2), encoding="utf-8"
         )
 
@@ -81,11 +95,13 @@ class BenchmarkResults:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         suites: dict[str, SuiteResult] = {}
         for name, data in (raw.get("suites") or {}).items():
+            # SuiteResult.__post_init__ coerces per_length keys/values; pass
+            # raw dict and let it handle the JSON-string-key conversion.
             suites[name] = SuiteResult(
                 suite=data["suite"],
                 model_name=data["model_name"],
                 patched=bool(data.get("patched", False)),
-                per_length={int(k): float(v) for k, v in data.get("per_length", {}).items()},
+                per_length=data.get("per_length", {}),
                 notes=data.get("notes", ""),
             )
         return cls(

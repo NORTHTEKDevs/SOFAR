@@ -1,4 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
 """End-to-end integration tests using real HuggingFace GPT-2 (tiny config).
 
 These tests exercise the full pipeline against a real ``GPT2LMHeadModel`` so

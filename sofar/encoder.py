@@ -1,6 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
 """
 Frequency-Layered Encoder
 =========================
@@ -35,18 +40,37 @@ import torch.nn.functional as F
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(eq=False)
 class FrequencyBands:
     """Container for the three encoded bands.
 
     All tensors are shaped ``(batch, seq_len, d_model)`` so they can be fused
     pointwise. The LOW band is broadcast along the sequence axis so every
     token sees the same global intent vector.
+
+    Equality semantics: ``eq=False`` because the default field-by-field
+    ``==`` on torch tensors returns an element-wise tensor, which then
+    raises ``RuntimeError: Boolean value of Tensor with more than one
+    value is ambiguous`` when the dataclass tries to combine
+    per-field results into a scalar bool. Custom ``__eq__`` uses
+    ``torch.equal`` for tensor-safe comparison.
     """
 
     low: torch.Tensor
     mid: torch.Tensor
     high: torch.Tensor
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, FrequencyBands):
+            return NotImplemented
+        return (
+            torch.equal(self.low, other.low)
+            and torch.equal(self.mid, other.mid)
+            and torch.equal(self.high, other.high)
+        )
+
+    def __hash__(self) -> int:  # tensors aren't hashable
+        return id(self)
 
 
 class LowBandEncoder(nn.Module):
@@ -261,11 +285,13 @@ class EntropyAdaptiveGate(nn.Module):
         # sharply we shift between bands; sigmoid(log_temperature) keeps it
         # positive but bounded.
         temp = torch.sigmoid(self.log_temperature) * 2.0 + 0.5  # in (0.5, 2.5)
-        # Soft mixture: w_low rises with entropy, w_high falls; w_mid rides
-        # the middle. Three logits driven by entropy alone.
+        # Soft mixture: w_low rises with entropy, w_high falls. w_mid is a
+        # tent function peaked at moderate entropy (entropy_norm = 0.5) so
+        # the mid band is favored when neither extreme dominates - matches
+        # the docstring promise of an entropy-conditioned 3-way mixture.
         w_low = entropy_norm * temp
         w_high = (1.0 - entropy_norm) * temp
-        w_mid = torch.ones_like(entropy_norm) * 0.5
+        w_mid = (1.0 - (2.0 * entropy_norm - 1.0).abs()) * temp
         weights = F.softmax(torch.cat([w_low, w_mid, w_high], dim=-1), dim=-1)
         # weights shape: (B, 1, 3)
         w_low_b, w_mid_b, w_high_b = weights[..., 0:1], weights[..., 1:2], weights[..., 2:3]

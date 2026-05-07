@@ -1,6 +1,6 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
@@ -8,12 +8,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sofar"
-version = "0.4.1"
+version = "0.5.0"
 description = "Signal-Optimized Frequency-Aligned Routing: a bio-inspired acoustic geometry routing layer for transformer models."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Proprietary - Patent Pending" }
-authors = [{ name = "Kristian Baer", email = "kristian@northtek.io" }]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Kristian Baer" }]
 keywords = [
     "transformers",
     "long-context",
@@ -23,9 +24,9 @@ keywords = [
     "bio-inspired",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: Other/Proprietary License",
+    "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -70,5 +71,14 @@ exclude = ["tests*", "examples*"]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 filterwarnings = [
+    # Default-error so test code stays warning-clean. Targeted ignores for
+    # third-party deprecations we cannot control - torch and transformers
+    # ship DeprecationWarnings on most minor releases, and treating those
+    # as test failures turns every routine dependency bump into a CI fire
+    # drill that has nothing to do with SOFAR correctness.
     "error",
+    "ignore::DeprecationWarning:torch",
+    "ignore::DeprecationWarning:transformers",
+    "ignore::DeprecationWarning:huggingface_hub",
+    "ignore::DeprecationWarning:tokenizers",
 ]

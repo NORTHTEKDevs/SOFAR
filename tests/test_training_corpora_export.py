@@ -1,4 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
 """Test coverage for sofar.training, sofar.corpora, sofar.export.
 
 These modules were added in v0.2.0/v0.3.0/v0.4.0 and previously had
@@ -182,6 +189,51 @@ def test_train_adapter_aborts_on_nan_loss(tiny_gpt2, gpt2_tokenizer):
             patched, gpt2_tokenizer, corpus,
             config=TrainingConfig(epochs=1, max_length=32, log_every=99),
         )
+
+
+def test_train_adapter_rejects_empty_target(tiny_gpt2, gpt2_tokenizer):
+    """R28: an empty-target CalibrationExample produces an all-masked
+    label sequence; pre-R28 the training step ran with zero
+    cross-entropy contribution and did NOTHING silently. Now reject at
+    the corpus boundary."""
+    cm = map_channels(tiny_gpt2, top_k=4)
+    patched = patch(tiny_gpt2, cm, rank=2, seed=42, freeze_base=True)
+    corpus = [CalibrationExample(prompt="Hello", target="")]
+    with pytest.raises(ValueError, match="empty target"):
+        train_adapter(
+            patched, gpt2_tokenizer, corpus,
+            config=TrainingConfig(epochs=1, max_length=16, log_every=99),
+        )
+
+
+def test_train_adapter_rejects_none_loss_from_model(tiny_gpt2, gpt2_tokenizer):
+    """R28: if the host model's forward returns ``out.loss=None``
+    (unusual wrapper / custom forward), pre-R28 the training loop
+    raised a cryptic ``AttributeError: 'NoneType' object has no
+    attribute 'detach'``. Now it raises a SOFAR-shaped RuntimeError
+    that points at the actual cause."""
+    cm = map_channels(tiny_gpt2, top_k=4)
+    patched = patch(tiny_gpt2, cm, rank=2, seed=42, freeze_base=True)
+    # Wrap forward so labels-driven loss is silently dropped.
+    orig_forward = patched.forward
+
+    def stub_forward(*args, **kwargs):
+        out = orig_forward(*args, **kwargs)
+        out.loss = None
+        return out
+
+    patched.forward = stub_forward  # type: ignore[method-assign]
+    corpus = [CalibrationExample(prompt="Hello world", target=" test")]
+    try:
+        with pytest.raises(RuntimeError, match="loss=None"):
+            train_adapter(
+                patched, gpt2_tokenizer, corpus,
+                config=TrainingConfig(epochs=1, max_length=32, log_every=99),
+            )
+    finally:
+        # Restore so other tests that share the module-scoped tiny_gpt2
+        # don't see a polluted forward.
+        patched.forward = orig_forward  # type: ignore[method-assign]
 
 
 def test_save_load_adapter_checkpoint_roundtrip(

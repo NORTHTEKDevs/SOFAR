@@ -1,4 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
 """Unit tests for sofar.mapper."""
 
 from __future__ import annotations
@@ -118,3 +125,101 @@ def test_layer_channels_top_k_does_not_mutate():
     assert top2.scores.tolist() == [pytest.approx(0.9), pytest.approx(0.8)]
     # original unchanged
     assert layer.directions.shape == (5, 5)
+
+
+def test_layer_channels_equality_works_with_numpy_arrays():
+    """R49: pre-R49 the default ``@dataclass __eq__`` compared numpy
+    arrays element-wise, returning a bool array, then tried to combine
+    the per-field results into a scalar - raising
+    ``ValueError: truth value of an array with more than one element
+    is ambiguous``. Custom ``__eq__`` using ``np.array_equal`` is
+    scalar-safe."""
+    a = LayerChannels(
+        layer_idx=0,
+        directions=np.eye(2, 8, dtype=np.float32),
+        scores=np.array([0.9, 0.5], dtype=np.float32),
+        singular_values=np.array([3.0, 1.5], dtype=np.float32),
+    )
+    b = LayerChannels(
+        layer_idx=0,
+        directions=np.eye(2, 8, dtype=np.float32),
+        scores=np.array([0.9, 0.5], dtype=np.float32),
+        singular_values=np.array([3.0, 1.5], dtype=np.float32),
+    )
+    c = LayerChannels(
+        layer_idx=1,  # different layer_idx
+        directions=np.eye(2, 8, dtype=np.float32),
+        scores=np.array([0.9, 0.5], dtype=np.float32),
+        singular_values=np.array([3.0, 1.5], dtype=np.float32),
+    )
+    assert a == b  # must NOT raise; must be True
+    assert a != c
+    assert (a == "not-a-LayerChannels") is False
+
+
+def test_channel_map_equality_works_through_layers():
+    """R49: ChannelMap equality must work despite holding a list of
+    LayerChannels (each containing numpy arrays)."""
+    layers_a = [
+        LayerChannels(
+            layer_idx=0,
+            directions=np.eye(2, 8, dtype=np.float32),
+            scores=np.array([0.9, 0.5], dtype=np.float32),
+            singular_values=np.array([3.0, 1.5], dtype=np.float32),
+        ),
+    ]
+    layers_b = [
+        LayerChannels(
+            layer_idx=0,
+            directions=np.eye(2, 8, dtype=np.float32),
+            scores=np.array([0.9, 0.5], dtype=np.float32),
+            singular_values=np.array([3.0, 1.5], dtype=np.float32),
+        ),
+    ]
+    cm_a = ChannelMap(
+        model_name="x", architecture="gpt2", num_layers=1, d_model=8,
+        layers=layers_a, created_at="t",
+    )
+    cm_b = ChannelMap(
+        model_name="x", architecture="gpt2", num_layers=1, d_model=8,
+        layers=layers_b, created_at="t",
+    )
+    cm_diff = ChannelMap(
+        model_name="y", architecture="gpt2", num_layers=1, d_model=8,
+        layers=layers_a, created_at="t",
+    )
+    assert cm_a == cm_b
+    assert cm_a != cm_diff
+
+
+def test_channel_map_save_creates_parent_directories(tmp_path: Path):
+    """R42: ``ChannelMap.save`` used to fail with ``FileNotFoundError``
+    when the parent directory did not yet exist (a fresh deploy with
+    no ``results/`` would hit this on the first ``sofar map`` call).
+    Match the parent-creation convention of save_adapter_checkpoint."""
+    deep = tmp_path / "a" / "b" / "c" / "channels.json"
+    cm = ChannelMap(model_name="x", architecture="gpt2", num_layers=0, d_model=8)
+    cm.save(deep)  # must not raise
+    assert deep.exists()
+    loaded = ChannelMap.load(deep)
+    assert loaded.architecture == "gpt2"
+
+
+def test_layer_channels_top_k_rejects_negative():
+    """R29: ``top_k(-1)`` used to silently drop the last direction via
+    Python's ``directions[:-1]`` slice semantics, losing data when a
+    caller typoed a flag like ``--top-k=-1``. Now negative ``k``
+    raises a clear ValueError."""
+    layer = LayerChannels(
+        layer_idx=0,
+        directions=np.eye(5, dtype=np.float32),
+        scores=np.array([0.9, 0.8, 0.5, 0.2, 0.1], dtype=np.float32),
+        singular_values=np.array([5, 4, 3, 2, 1], dtype=np.float32),
+    )
+    with pytest.raises(ValueError, match="non-negative"):
+        layer.top_k(-1)
+    with pytest.raises(ValueError, match="non-negative"):
+        layer.top_k(-99)
+    # k=0 is still allowed (empty result), k>=available clamps.
+    assert layer.top_k(0).directions.shape == (0, 5)
+    assert layer.top_k(99).directions.shape == (5, 5)

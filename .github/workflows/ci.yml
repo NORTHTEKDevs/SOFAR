@@ -1,0 +1,65 @@
+# CONFIDENTIAL - PATENT PENDING
+# SOFAR continuous integration: runs the offline test suite (no model
+# downloads, no network calls) across supported Python versions.
+#
+# Hardening notes:
+# - GitHub Actions are pinned by commit SHA, not tag, to prevent
+#   silent supply-chain pivots. Update SHAs deliberately via Dependabot.
+# - The job runs with the minimum read-only permission set; no token
+#   needed for the test suite. Anything that needs write access (e.g.
+#   coverage uploads) should ask explicitly.
+# - The runner is locked to ubuntu-latest; do not enable self-hosted
+#   runners on this private repo.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout
+        # actions/checkout@v4 - pinned to a recent immutable commit
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+
+      - name: Set up Python ${{ matrix.python-version }}
+        # actions/setup-python@v5
+        uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test]"
+
+      - name: Run tests (warnings as errors)
+        run: python -W error -m pytest tests/ -v --cov=sofar --cov-report=term-missing
+
+      - name: Verify public API importable
+        run: |
+          python -c "import sofar; import sofar.benchmarks; import sofar.cli; print('imports OK, version', sofar.__version__)"
+
+      - name: Verify CLI help runs
+        run: python -m sofar.cli --help

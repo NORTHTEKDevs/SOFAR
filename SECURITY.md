@@ -1,10 +1,13 @@
 # Security Policy
 
-> **CONFIDENTIAL - PATENT PENDING.** SOFAR is proprietary research IP held
-> by Kristian Baer / Northtek. This document describes how to report
-> vulnerabilities; it does **not** grant any right to redistribute, study,
-> or derive from the source. See [`LICENSE`](./LICENSE) and
-> [`PATENT_NOTES.md`](./PATENT_NOTES.md).
+SOFAR is open-source software under the Apache License 2.0 (see
+[`LICENSE`](./LICENSE)). This document describes the supported versions
+and how to report vulnerabilities.
+
+## Supported Versions
+
+The latest minor release on `main` receives security patches. Older
+minor releases are not supported; please upgrade.
 
 ## Scope
 
@@ -17,7 +20,9 @@ harness in this repository. It does not cover:
 
 ## Reporting a vulnerability
 
-Email **kristian@northtek.io** with subject line `SECURITY: SOFAR <one-liner>`.
+Use GitHub's [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing/privately-reporting-a-security-vulnerability)
+on this repository, or email the maintainer listed in `pyproject.toml`
+with subject line `SECURITY: SOFAR <one-liner>`.
 
 Please include:
 
@@ -26,8 +31,8 @@ Please include:
 3. Reproduction steps or a proof-of-concept.
 4. Whether you intend to disclose publicly, and on what timeline.
 
-Do **not** open a public GitHub issue for security reports. The repository
-is private; even so, please use email for the initial report so we can
+Do **not** open a public GitHub issue for security reports. Use the
+private-reporting flow above so we can
 triage privately.
 
 ## Response timeline
@@ -66,9 +71,3 @@ the realistic attack surface is small. Reports we are most interested in:
 - Issues that require local administrator access to the user's machine.
 - Theoretical attacks without a concrete proof-of-concept.
 
-## IP / disclosure
-
-Do **not** publish architectural details (mapper formulas, beam-mode
-selector logic, fusion gating, fidelity scoring) in any public security
-advisory before checking with us. The same details that make a security
-report useful also constitute the substance of pending patent claims.

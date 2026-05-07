@@ -1,6 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / NORTHTEKDevs / Northtek.io
 """
 Signal Fidelity Benchmark
 =========================
@@ -21,7 +26,6 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 if TYPE_CHECKING:
     from sofar.benchmarks import SuiteResult
@@ -151,7 +155,14 @@ def compute_fidelity_score(
 def _build_prompt(
     tokens_target: int, with_marker: bool
 ) -> str:
-    """Build a prompt of approx ``tokens_target`` tokens, w/ or w/o marker."""
+    """Build a prompt of approx ``tokens_target`` tokens, w/ or w/o marker.
+
+    LEGACY char-space builder kept for backward compatibility with
+    ``tests/test_benchmarks.py``. Production runs use
+    :func:`_build_prompt_tokens` so the marker / no-marker pair is exactly
+    the same length in TOKEN space (not just char space) - which is what
+    matters for per-position alignment in :func:`compute_fidelity_score`.
+    """
     chars_target = max(tokens_target, 32) * 4
     head = _MARKER_SENTENCE if with_marker else _FILLER[: len(_MARKER_SENTENCE)]
     filler_needed = max(0, chars_target - len(head) - len(_PROBE))
@@ -160,15 +171,61 @@ def _build_prompt(
     return head + body + _PROBE
 
 
+def _tile_tokens(seed_tokens: list[int], n_tokens: int) -> list[int]:
+    if n_tokens <= 0 or not seed_tokens:
+        return []
+    reps = n_tokens // len(seed_tokens) + 1
+    return (seed_tokens * reps)[:n_tokens]
+
+
+def _build_prompt_tokens(
+    tokens_target: int,
+    with_marker: bool,
+    tokenizer: Any,
+) -> torch.Tensor:
+    """Token-space variant of :func:`_build_prompt`.
+
+    The marker / no-marker pair share head and probe TOKEN counts, so a
+    per-position alignment in :func:`compute_fidelity_score` lines up the
+    same logical positions in both runs. Char-length matching (legacy
+    builder) is only an approximation since marker and filler text
+    tokenize differently.
+    """
+    marker_tok = list(tokenizer.encode(_MARKER_SENTENCE, add_special_tokens=False))
+    filler_tok = list(tokenizer.encode(_FILLER, add_special_tokens=False))
+    probe_tok = list(tokenizer.encode(_PROBE, add_special_tokens=False))
+    if not filler_tok:
+        filler_tok = [tokenizer.eos_token_id if tokenizer.eos_token_id is not None else 0]
+
+    head_n = len(marker_tok)
+    if with_marker:
+        head = list(marker_tok)
+    else:
+        # Same number of tokens drawn from filler so the no-marker run
+        # has identical token-position alignment.
+        head = _tile_tokens(filler_tok, head_n)
+
+    body_n = max(0, tokens_target - head_n - len(probe_tok))
+    body = _tile_tokens(filler_tok, body_n)
+
+    ids = head + body + probe_tok
+    if len(ids) > tokens_target:
+        ids = ids[:tokens_target]
+    return torch.tensor([ids], dtype=torch.long)
+
+
 @torch.no_grad()
 def _hidden_states_for(
-    model: Any, tokenizer: Any, prompt: str, context_length: int
+    model: Any, tokenizer: Any, input_ids: torch.Tensor
 ) -> np.ndarray:
-    inputs = tokenizer(
-        prompt, return_tensors="pt", truncation=True, max_length=context_length
+    """Run a forward pass and return last-layer hidden states as numpy."""
+    device = next(model.parameters()).device
+    input_ids = input_ids.to(device)
+    attention_mask = torch.ones_like(input_ids)
+    out = model(
+        input_ids=input_ids, attention_mask=attention_mask,
+        output_hidden_states=True, return_dict=True,
     )
-    inputs = {k: v.to(next(model.parameters()).device) for k, v in inputs.items()}
-    out = model(**inputs, output_hidden_states=True, return_dict=True)
     last_hidden = out.hidden_states[-1]  # (1, T, d_model)
     return last_hidden[0].float().cpu().numpy()
 
@@ -195,10 +252,10 @@ def run_fidelity(
 
     per_length: dict[int, float] = {}
     for length in context_lengths:
-        with_prompt = _build_prompt(length, with_marker=True)
-        without_prompt = _build_prompt(length, with_marker=False)
-        h_with = _hidden_states_for(model, tok, with_prompt, length)
-        h_wo = _hidden_states_for(model, tok, without_prompt, length)
+        with_ids = _build_prompt_tokens(length, with_marker=True, tokenizer=tok)
+        without_ids = _build_prompt_tokens(length, with_marker=False, tokenizer=tok)
+        h_with = _hidden_states_for(model, tok, with_ids)
+        h_wo = _hidden_states_for(model, tok, without_ids)
         per_length[length] = compute_fidelity_score(h_with, h_wo)
 
     return SuiteResult(

@@ -1,4 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# SOFAR (Signal-Optimized Frequency-Aligned Routing)
 """Unit tests for sofar.encoder."""
 
 from __future__ import annotations
@@ -158,3 +165,19 @@ def test_frequency_layered_encoder_encode_returns_bands():
     assert bands.low.shape == (2, 16, d)
     assert bands.mid.shape == (2, 16, d)
     assert bands.high.shape == (2, 16, d)
+
+
+def test_frequency_bands_equality_works_with_tensors():
+    """R50: pre-R50 the default ``@dataclass __eq__`` on FrequencyBands
+    compared torch tensors element-wise, raising ``RuntimeError:
+    Boolean value of Tensor with more than one value is ambiguous``.
+    Custom ``__eq__`` using ``torch.equal`` is scalar-safe."""
+    from sofar.encoder import FrequencyBands
+
+    t = torch.zeros(1, 1, 8)
+    a = FrequencyBands(low=t, mid=t, high=t)
+    b = FrequencyBands(low=t.clone(), mid=t.clone(), high=t.clone())
+    c = FrequencyBands(low=torch.ones(1, 1, 8), mid=t, high=t)
+    assert a == b  # must NOT raise; must be True
+    assert a != c
+    assert (a == "not-a-FrequencyBands") is False

@@ -1,6 +1,11 @@
-# CONFIDENTIAL - PATENT PENDING
+# Copyright 2026 Kristian Baer
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
 # SOFAR (Signal-Optimized Frequency-Aligned Routing)
-# Copyright (c) 2026 Kristian Baer / Northtek / NORTHTEKDevs
 """
 Bundle export / import: distribute a trained SOFAR deployment as a single
 directory.
@@ -39,6 +44,23 @@ from sofar.training import load_adapter_checkpoint, save_adapter_checkpoint
 
 _BUNDLE_VERSION = 1
 _MANIFEST_NAME = "sofar_bundle.json"
+
+
+def _safe_bundle_path(bundle: Path, name: str, key: str) -> Path:
+    """Resolve ``name`` relative to ``bundle`` and refuse path-traversal.
+
+    Defends against malicious manifests with entries like ``../../etc/passwd``
+    by requiring the resolved candidate stay inside the bundle directory.
+    """
+    candidate = (bundle / name).resolve()
+    try:
+        candidate.relative_to(bundle)
+    except ValueError as exc:
+        raise ValueError(
+            f"manifest entry {key}={name!r} resolves outside the "
+            f"bundle directory ({candidate}); refusing to load"
+        ) from exc
+    return candidate
 
 
 def export_bundle(
@@ -86,8 +108,25 @@ def export_bundle(
 
     # Save the underlying HuggingFace model. ``save_pretrained`` writes
     # config.json + model.safetensors (or pytorch_model.bin) to the dir.
+    # We DETACH the SOFAR sub-modules before save so the base-model
+    # safetensors does not duplicate the adapter / encoder state - that
+    # state is written separately to ``sofar_adapters.pt``. Pre-R23 the
+    # bundle stored every adapter weight twice (once in safetensors,
+    # silently ignored on reload, plus once in sofar_adapters.pt),
+    # which on a 70B host model would have nearly doubled export size.
     (out / "model").mkdir(exist_ok=True)
-    patched_model.save_pretrained(out / "model")
+    detached: dict[str, nn.Module] = {}
+    for attr in ("sofar_adapters", "sofar_encoder"):
+        if hasattr(patched_model, attr):
+            detached[attr] = getattr(patched_model, attr)
+            delattr(patched_model, attr)
+    try:
+        patched_model.save_pretrained(out / "model")
+    finally:
+        # Re-attach so the model is usable post-export and the next
+        # save_adapter_checkpoint call still finds sofar_adapters.
+        for attr, val in detached.items():
+            setattr(patched_model, attr, val)
 
     # Save the adapter state dict + channel map.
     save_adapter_checkpoint(patched_model, out / "sofar_adapters.pt")
@@ -109,9 +148,14 @@ def export_bundle(
         "num_layers": patched_model.sofar_channel_map.num_layers,
         "d_model": patched_model.sofar_channel_map.d_model,
         "adapter_rank": _peek_adapter_rank(patched_model),
-        "top_k_directions": (
-            patched_model.sofar_adapters[0].channel_directions.shape[0]
-            if len(patched_model.sofar_adapters) > 0 else 0
+        "top_k_directions": _peek_adapter_topk(patched_model),
+        # Whether this bundle was exported from a model patched with the
+        # FrequencyLayeredEncoder hook. ``from_pretrained`` re-applies the
+        # same wiring so the (encoder + adapter) pair stays coupled.
+        "use_frequency_encoder": hasattr(patched_model, "sofar_encoder"),
+        "encoder_mid_window": (
+            int(patched_model.sofar_encoder.mid.window_size)
+            if hasattr(patched_model, "sofar_encoder") else None
         ),
         "files": {
             "model_dir": "model",
@@ -185,45 +229,49 @@ def from_pretrained(
             "a SOFAR fork."
         )
 
-    # Resolve every file path relative to the bundle root and verify it
-    # stays *inside* the bundle. Defends against malicious manifests with
-    # path-traversal entries (e.g. "../../etc/passwd").
-    def _safe_path(name: str, key: str) -> Path:
-        candidate = (bundle / name).resolve()
-        try:
-            candidate.relative_to(bundle)
-        except ValueError as exc:
-            raise ValueError(
-                f"manifest entry {key}={name!r} resolves outside the "
-                f"bundle directory ({candidate}); refusing to load"
-            ) from exc
-        return candidate
-
+    # Resolve every file path relative to the bundle root via the
+    # module-level helper, which refuses path-traversal entries.
     files = manifest.get("files") or {}
-    model_dir = _safe_path(files.get("model_dir", "model"), "model_dir")
-    channel_map_path = _safe_path(
-        files.get("channel_map", "channel_map.json"), "channel_map",
+    model_dir = _safe_bundle_path(
+        bundle, files.get("model_dir", "model"), "model_dir",
     )
-    adapter_path = _safe_path(
-        files.get("adapter_state", "sofar_adapters.pt"), "adapter_state",
+    channel_map_path = _safe_bundle_path(
+        bundle, files.get("channel_map", "channel_map.json"), "channel_map",
+    )
+    adapter_path = _safe_bundle_path(
+        bundle, files.get("adapter_state", "sofar_adapters.pt"), "adapter_state",
     )
 
     model = AutoModelForCausalLM.from_pretrained(model_dir)
 
     try:
         tokenizer = AutoTokenizer.from_pretrained(model_dir)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
         # Fall back to base-model identifier if tokenizer wasn't bundled.
-        tokenizer = AutoTokenizer.from_pretrained(manifest["base_model"])
+        # Refuse the fallback if the manifest never recorded a real base
+        # (export_bundle writes "unknown" when config._name_or_path is
+        # missing), since AutoTokenizer.from_pretrained("unknown") raises a
+        # confusing HuggingFace error rather than a SOFAR-shaped one.
+        base = manifest.get("base_model")
+        if not base or base == "unknown":
+            raise FileNotFoundError(
+                f"bundle at {bundle} has no tokenizer in {model_dir} and "
+                f"manifest base_model={base!r} is not a resolvable identifier"
+            ) from exc
+        tokenizer = AutoTokenizer.from_pretrained(base)
     if tokenizer.pad_token is None and tokenizer.eos_token is not None:
         tokenizer.pad_token = tokenizer.eos_token
 
     channel_map = ChannelMap.load(channel_map_path)
     inferred_rank = rank or int(manifest.get("adapter_rank") or 8)
     inferred_topk = top_k_directions or int(manifest.get("top_k_directions") or 4)
+    use_encoder = bool(manifest.get("use_frequency_encoder", False))
+    encoder_mid_window = int(manifest.get("encoder_mid_window") or 128)
     patched = patch(
         model, channel_map, rank=inferred_rank,
         top_k_directions=inferred_topk, seed=seed, freeze_base=True,
+        use_frequency_encoder=use_encoder,
+        encoder_mid_window=encoder_mid_window,
     )
     load_adapter_checkpoint(patched, adapter_path)
     patched.eval()
@@ -236,9 +284,36 @@ def from_pretrained(
 
 
 def _peek_adapter_rank(model: nn.Module) -> int | None:
+    """Return the adapter LoRA rank if every adapter agrees, else None.
+
+    SOFAR currently constrains all adapters to share a single rank
+    (``patch(model, ..., rank=...)`` applies one value everywhere), so
+    inspecting only adapter[0] would normally suffice. We iterate and
+    verify so the manifest never lies after a future schema change that
+    relaxes this constraint.
+    """
     if not hasattr(model, "sofar_adapters") or len(model.sofar_adapters) == 0:
         return None
-    return int(model.sofar_adapters[0].lora_down.weight.shape[0])
+    ranks = {int(a.lora_down.weight.shape[0]) for a in model.sofar_adapters}
+    if len(ranks) != 1:
+        # Heterogeneous; refuse to fix one number into the manifest.
+        return None
+    return ranks.pop()
+
+
+def _peek_adapter_topk(model: nn.Module) -> int:
+    """Return the per-adapter ``top_k_directions``; 0 if absent or mixed.
+
+    Same rationale as :func:`_peek_adapter_rank`: defensive against future
+    adapter heterogeneity. Returns 0 (not None) so the manifest field
+    always serializes as a JSON number.
+    """
+    if not hasattr(model, "sofar_adapters") or len(model.sofar_adapters) == 0:
+        return 0
+    topks = {int(a.channel_directions.shape[0]) for a in model.sofar_adapters}
+    if len(topks) != 1:
+        return 0
+    return topks.pop()
 
 
 def _read_sofar_version() -> str:
