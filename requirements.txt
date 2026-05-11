@@ -13,5 +13,5 @@ accelerate>=1.2
 datasets>=3.2
 tqdm>=4.67
 pytest>=8.4
-pytest-cov>=6
+pytest-cov>=7.1.0
 rich>=13
