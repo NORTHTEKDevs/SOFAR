@@ -5,7 +5,7 @@
 # LOW:      transformers CVE-2025-3777, torch CVE-2025-2953
 torch>=2.7
 transformers>=4.55
-tokenizers>=0.21
+tokenizers>=0.23.1
 numpy>=2.1
 scipy>=1.14
 safetensors>=0.4

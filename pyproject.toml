@@ -40,7 +40,7 @@ dependencies = [
     # (torch CVE-2025-32434 critical; transformers CVE cluster).
     "torch>=2.7",
     "transformers>=4.55",
-    "tokenizers>=0.21",
+    "tokenizers>=0.23.1",
     "numpy>=2.0",
     "scipy>=1.14",
     "safetensors>=0.4",
