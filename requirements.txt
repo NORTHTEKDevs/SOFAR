@@ -4,7 +4,7 @@
 # MEDIUM:   pytest CVE-2025-71176
 # LOW:      transformers CVE-2025-3777, torch CVE-2025-2953
 torch>=2.7
-transformers>=4.55
+transformers>=5.8.0
 tokenizers>=0.21
 numpy>=2.1
 scipy>=1.14
