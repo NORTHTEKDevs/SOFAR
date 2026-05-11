@@ -39,7 +39,7 @@ dependencies = [
     # Pins bumped 2026-04-26 to address Dependabot-flagged CVEs
     # (torch CVE-2025-32434 critical; transformers CVE cluster).
     "torch>=2.7",
-    "transformers>=4.55",
+    "transformers>=5.8.0",
     "tokenizers>=0.21",
     "numpy>=2.0",
     "scipy>=1.14",
