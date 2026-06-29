@@ -44,7 +44,7 @@ jobs:
 
       - name: Set up Python ${{ matrix.python-version }}
         # actions/setup-python@v5
-        uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
